@@ -22,10 +22,10 @@
 # ENVIRONMENT — identifies your project and local machine
 # --------------------------------------------------------------
 environment:
-  repo_owner: tanishq-sh17          # [REQUIRED] GitHub owner (org or user)
-  repo_name: HMS                    # [REQUIRED] GitHub repository name
-  service_name: HMS                 # [REQUIRED] Display name used in Jira tickets and reports
-  repo_root: C:\Users\TanishqShrivas\DummyProj\GHAS-dummy-projects\HMS  # [REQUIRED] Absolute path to repo root on this machine
+  repo_owner: NehaMeena1234         # [REQUIRED] GitHub owner (org or user)
+  repo_name: GHAS_LAB               # [REQUIRED] GitHub repository name
+  service_name: GHAS_LAB            # [REQUIRED] Display name used in Jira tickets and reports
+  repo_root: C:\Users\NehaMeena\IdeaProjects\HospitalCare\HMS  # [REQUIRED] Absolute path to repo root on this machine
   base_branch: main                 # Branch that feature branches are created from
 
 
@@ -47,8 +47,8 @@ tools:
 # JIRA — project and ticket settings
 # --------------------------------------------------------------
 jira:
-  site_url: https://tanishqshrivas.atlassian.net  # [REQUIRED] Your Atlassian site URL (no trailing slash)
-  project_key: HMS                  # [REQUIRED] Jira project key
+  site_url: https://nehameena13722.atlassian.net  # [REQUIRED] Your Atlassian site URL (no trailing slash)
+  project_key: SCRUM                # [REQUIRED] Jira project key
 
   # Labels added to every new ticket.
   # The service_name is ALWAYS appended automatically as an extra label.
@@ -59,7 +59,7 @@ jira:
   story_points: 3                   # Story points for new tickets
   team: null                        # Team name, or null to leave blank
   priority: High                    # Ticket priority — set by business, not mapped per severity
-  issue_type: Bug                   # Jira issue type (Bug / Task / Story / Security Finding)
+  issue_type: Task                  # Jira issue type (Bug / Task / Story / Security Finding)
 
   # Template for the ticket summary (title) line.
   # Placeholders: {service_name}  {severity_summary}  (e.g. "Critical-2, High-5, Medium-3, Low-1")
@@ -92,9 +92,9 @@ jira:
 # SCRIPTS — utility script paths (relative to repo_root)
 # --------------------------------------------------------------
 scripts:
-  fetch_alerts: .github/scripts/fetch_alerts.sh
-  jira_ticket_manager: .github/scripts/jira_ticket_manager.py
-  config_validator: .github/scripts/validate_config.py
+  fetch_alerts: fetch_alerts_custom.sh
+  jira_ticket_manager: .claude/scripts/jira_ticket_manager.py
+  config_validator: .claude/scripts/validate_config.py
 
 
 # --------------------------------------------------------------
@@ -114,8 +114,8 @@ csv:
 # The GitHub owner is taken from environment.repo_owner.
 # --------------------------------------------------------------
 services:
-  - name: HMS                       # Service display name (used in Jira labels and CSV)
-    github_repo: HMS                # GitHub repository name (may differ from service name)
+  - name: GHAS_LAB                  # Service display name (used in Jira labels and CSV)
+    github_repo: GHAS_LAB           # GitHub repository name (may differ from service name)
 
 
 # --------------------------------------------------------------

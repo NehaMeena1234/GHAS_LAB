@@ -44,8 +44,8 @@ tools:
 # JIRA — project and ticket settings for alert ingestion
 # --------------------------------------------------------------
 jira:
-  site_url: https://tanishqshrivas.atlassian.net  # [REQUIRED] Your Atlassian site URL (no trailing slash)
-  project_key: HMS                  # [REQUIRED] Jira project key
+  site_url: https://nehameena13722.atlassian.net  # [REQUIRED] Your Atlassian site URL (no trailing slash)
+  project_key: SCRUM                # [REQUIRED] Jira project key
 
   # Labels added to every new ticket.
   # The service_name is ALWAYS appended automatically as an extra label.
@@ -57,7 +57,7 @@ jira:
   story_points: null                # Story points for new tickets (set to null if field not on screen)
   team: null                        # Team name, or null to leave blank
   priority: High                    # Ticket priority — set by business, not mapped per severity
-  issue_type: Bug                   # Jira issue type (Bug / Task / Story / Security Finding)
+  issue_type: Task                  # Jira issue type (Bug / Task / Story / Security Finding)
 
   # Template for the ticket summary (title) line.
   # Placeholders: {service_name}  {severity_summary}  (e.g. "Critical-2, High-5, Medium-3, Low-1")
