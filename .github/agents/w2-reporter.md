@@ -180,7 +180,7 @@ Skipped — BOM-managed: <list or "none">
 ────────────────────────────────────────────────────────────────────
 VERIFICATION_RESULT: <passed | issues_found>
 
-  Jira cross-check / CVE manifest / Regression / Coverage / Acceptance : ✅/⚠️/❌
+  GitHub CVE cross-check / CVE manifest / Regression / Coverage / Acceptance : ✅/⚠️/❌
 
 Coverage: Tests run: X  |  Failures: X  |  Errors: X  |  Coverage: X% / N/A
 
@@ -193,7 +193,7 @@ Coverage: Tests run: X  |  Failures: X  |  Errors: X  |  Coverage: X% / N/A
   Verification result       : <passed | issues_found>
   Code Scanning alerts      : X (not auto-fixed — require manual code changes)
   Secret Scanning alerts    : X (not auto-fixed — require secret rotation)
-  pom.xml final state       : ✅ compiles and tests pass / ⚠️ partial fixes only
+  Manifest final state      : ✅ compiles and tests pass / ⚠️ partial fixes only
 ────────────────────────────────────────────────────────────────────
 ```
 

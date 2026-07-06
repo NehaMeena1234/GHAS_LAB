@@ -105,12 +105,30 @@ Proposed action: <Strategy A / B / C> — <one-line description>
 
 ### 3. Proposed Manifest Diff (read-only — do NOT apply)
 
+Diff against the build-tool manifest named in `FIX_CONTEXT` — `pom.xml` for Maven, `build.gradle` / `gradle.properties` for Gradle.
+
+**Maven example:**
 ```
---- manifest (current)
-+++ manifest (proposed)
+--- pom.xml (current)
++++ pom.xml (proposed)
 @@ ... @@
 -  <log4j.version>2.14.1</log4j.version>
 +  <log4j.version>2.17.2</log4j.version>
+... (one hunk per fix, ±3 lines of context)
+```
+
+**Gradle example:**
+```
+--- build.gradle (current)
++++ build.gradle (proposed)
+@@ ... @@ (inline coordinate)
+-  implementation 'org.postgresql:postgresql:42.7.11'
++  implementation 'org.postgresql:postgresql:42.7.15'
+@@ ... @@ (ext property)
+-  ext['logback.version'] = '1.5.25'
++  ext['logback.version'] = '1.5.27'
+@@ ... @@ (BOM/transitive-managed → force inside configurations.all)
++        resolutionStrategy.force 'com.fasterxml.jackson.core:jackson-databind:2.21.4'
 ... (one hunk per fix, ±3 lines of context)
 ```
 

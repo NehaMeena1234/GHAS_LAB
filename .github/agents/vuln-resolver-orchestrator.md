@@ -74,28 +74,16 @@ if ($JIRA_TICKET_ID -notmatch "^$([regex]::Escape($JIRA_PROJECT))-\d+$") {
 }
 ```
 
-**Fetch and validate ticket:**
+**Ticket ID is used ONLY for branch naming — no Jira read/verification here.** Vulnerability data is sourced entirely from GitHub (Step 1). The format check above is sufficient; do not fetch the ticket to validate labels.
 
 ```powershell
-$getRaw = & $PYTHON_CMD $JIRA_SCRIPT get --ticket $JIRA_TICKET_ID
-if ($LASTEXITCODE -ne 0) {
-    Write-Host "ERROR: Cannot fetch ticket $JIRA_TICKET_ID — check ticket ID and Jira auth (.env)"
-    exit 1
-}
-$ticketDetail  = $getRaw | ConvertFrom-Json
-$ticketLabels  = $ticketDetail.labels -join ", "
-if (-not ($ticketDetail.labels | Where-Object { $_.ToLower() -eq $SERVICE_NAME.ToLower() })) {
-    Write-Host "WARNING: '$SERVICE_NAME' not found in ticket labels ($ticketLabels) — continuing"
-}
-```
-
-```powershell
-Write-Host "Ticket validation passed: $JIRA_TICKET_ID belongs to $JIRA_PROJECT (labels: $ticketLabels)"
+Write-Host "Ticket ID accepted for branch naming: $JIRA_TICKET_ID (Jira not queried for vulnerability data)"
 
 $MANIFEST_PATH     = Join-Path $REPO_ROOT ($cfg.workflow2.manifest_path -replace '/', '\')
 $SOURCE_ROOT       = Join-Path $REPO_ROOT ($cfg.workflow2.source_root   -replace '/', '\')
 $CSV_GLOB_PATH     = Join-Path $REPO_ROOT ($cfg.csv.glob_pattern)
 $MVN_CMD           = $cfg.tools.maven
+$GRADLE_CMD        = if ($cfg.workflow2.gradle_path) { $cfg.workflow2.gradle_path } elseif ($cfg.tools.gradle) { $cfg.tools.gradle } else { './gradlew' }
 $GH_CMD            = $cfg.tools.gh
 $JIRA_SITE_URL     = $cfg.jira.site_url
 $TRANSITION_DONE   = $cfg.jira.transition_done
@@ -136,7 +124,7 @@ If this step fails → stop immediately.
 
 ## Step 1 — @w2-context-builder
 
-Pass: `$REPO_OWNER`, `$REPO_NAME`, `$REPO_ROOT`, `$SERVICE_NAME`, `$GIT_BASH`, `$PYTHON_CMD`, `$GH_CMD`, `$MANIFEST_PATH`, `$SOURCE_ROOT`, `$CSV_GLOB_PATH`, `$BUILD_TOOL`, `$PAGE_SIZE`, `$AUTO_MINOR`, `$AUTO_CRITICAL`, `$CONFIG_PATH`, `JIRA_TICKET_ID`.
+Pass: `$REPO_OWNER`, `$REPO_NAME`, `$REPO_ROOT`, `$SERVICE_NAME`, `$GIT_BASH`, `$PYTHON_CMD`, `$GH_CMD`, `$MANIFEST_PATH`, `$SOURCE_ROOT`, `$CSV_GLOB_PATH`, `$BUILD_TOOL`, `$GRADLE_CMD`, `$PAGE_SIZE`, `$AUTO_MINOR`, `$AUTO_CRITICAL`, `$CONFIG_PATH`, `JIRA_TICKET_ID`.
 
 Capture: `FIX_CONTEXT` (sections A–E), `REPORT_CONTEXT_FILE` (path on disk), `CONTEXT_MAP_FILE` (debug path).
 
@@ -245,12 +233,12 @@ ATTEMPT = 1
 **Loop:**
 
 ### 5a — @w2-fixer
-Pass: `$REPO_ROOT`, `$MANIFEST_PATH`, `$MVN_CMD`, `$GIT_BASH`, `$PYTHON_CMD`, `$CONFIG_PATH`, `FIX_CONTEXT`, `APPROVED_FIXES`, `FAILURE_CONTEXT`, `ATTEMPT`.
+Pass: `$REPO_ROOT`, `$MANIFEST_PATH`, `$MVN_CMD`, `$GRADLE_CMD`, `$BUILD_TOOL`, `$GIT_BASH`, `$PYTHON_CMD`, `$CONFIG_PATH`, `FIX_CONTEXT`, `APPROVED_FIXES`, `FAILURE_CONTEXT`, `ATTEMPT`.
 
 Capture: `FIXES_APPLIED`, `FIXES_SKIPPED`.
 
 ### 5b — @w2-validator
-Pass: `$REPO_ROOT`, `$MANIFEST_PATH`, `$MVN_CMD`, `$GIT_BASH`, `$BUILD_TOOL`, `$TEST_CMD`, `$START_CMD_CFG`, `$SERVICE_NAME`, `$SMOKE_URL`, `$SMOKE_TIMEOUT`, `$HTTP_TIMEOUT`, `FIXES_APPLIED`.
+Pass: `$REPO_ROOT`, `$MANIFEST_PATH`, `$MVN_CMD`, `$GRADLE_CMD`, `$GIT_BASH`, `$BUILD_TOOL`, `$TEST_CMD`, `$START_CMD_CFG`, `$SERVICE_NAME`, `$SMOKE_URL`, `$SMOKE_TIMEOUT`, `$HTTP_TIMEOUT`, `FIXES_APPLIED`.
 
 Capture: `VALIDATION_RESULTS`, `VALIDATION_STATUS`, `FAILURE_CONTEXT`.
 
@@ -279,7 +267,7 @@ Else: ATTEMPT++ → loop back to Step 5a
 
 ## Step 6 — @w2-verifier
 
-Pass: `$REPO_ROOT`, `$MANIFEST_PATH`, `$SOURCE_ROOT`, `$MVN_CMD`, `$GIT_BASH`, `$PYTHON_CMD`, `$JIRA_SITE_URL`, `$CONFIG_PATH`, `$DEP_GROUPS_JSON`, `FIX_CONTEXT`, `JIRA_TICKET_ID`, `FEATURE_BRANCH`, `VALIDATION_RESULTS`.
+Pass: `$REPO_ROOT`, `$MANIFEST_PATH`, `$SOURCE_ROOT`, `$MVN_CMD`, `$GRADLE_CMD`, `$BUILD_TOOL`, `$GIT_BASH`, `$PYTHON_CMD`, `$GH_CMD`, `$REPO_OWNER`, `$REPO_NAME`, `$PAGE_SIZE`, `$CONFIG_PATH`, `$DEP_GROUPS_JSON`, `FIX_CONTEXT`, `FEATURE_BRANCH`, `VALIDATION_RESULTS`.
 
 Capture: `VERIFICATION_RESULT` (`passed` / `issues_found`), `ISSUES`, `COVERAGE_SUMMARY`.
 
@@ -326,15 +314,17 @@ Wait for the user's response before proceeding. Do NOT continue to Step 9 withou
 - Stage changes only (do NOT commit — user handles all git commits):
   ```powershell
   Set-Location $REPO_ROOT
-  $modifiedPoms = (& $GIT_BASH -c "git diff --name-only") -split '\r?\n' |
-      Where-Object { $_ -match 'pom\.xml$' }
-  if (-not $modifiedPoms) {
-      Write-Host "WARNING: No pom.xml changes detected — nothing to stage"
+  # Stage modified build manifests for whichever build tool is in use.
+  $manifestRegex = 'pom\.xml$|build\.gradle(\.kts)?$|gradle\.properties$|settings\.gradle(\.kts)?$'
+  $modifiedManifests = (& $GIT_BASH -c "git diff --name-only") -split '\r?\n' |
+      Where-Object { $_ -match $manifestRegex }
+  if (-not $modifiedManifests) {
+      Write-Host "WARNING: No build manifest (pom.xml / build.gradle / gradle.properties) changes detected — nothing to stage"
   } else {
-      Write-Host "Staging modified pom.xml files:"
-      $modifiedPoms | ForEach-Object { Write-Host "  $_" }
-      $pomList = ($modifiedPoms | ForEach-Object { """$_""" }) -join ' '
-      & $GIT_BASH -c "git add $pomList"
+      Write-Host "Staging modified build manifest files:"
+      $modifiedManifests | ForEach-Object { Write-Host "  $_" }
+      $manifestList = ($modifiedManifests | ForEach-Object { """$_""" }) -join ' '
+      & $GIT_BASH -c "git add $manifestList"
       Write-Host "Files staged. Skipping git commit — user handles committing."
   }
   ```
@@ -374,6 +364,7 @@ Present the full report from **@w2-reporter**, including the PR URL.
 ## Rules
 - Never ask for repo, service, Jira URL, or project key — from config only
 - Ticket ID is the only required input (or auto-looked up)
+- Build-tool aware: when `$BUILD_TOOL = gradle`, sub-agents operate on `build.gradle` / `gradle.properties` (not `pom.xml`) and use `$GRADLE_CMD` (`./gradlew`) via `$GIT_BASH`; when `maven`, they use `pom.xml` and `$MVN_CMD`
 - After Step 5b: if `VALIDATION_STATUS = passed` but `SMOKE_STATUS = skipped`, surface `"⚠️ Smoke check was skipped"` before Step 8
 - Never revert fixes — that is @w2-validator's job; orchestrator retries or escalates
 - Always pass all sub-agent outputs explicitly to subsequent sub-agents

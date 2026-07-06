@@ -1,6 +1,6 @@
 ---
 description: Workflow 2 / Sub-Agent 1 — Fetches the latest open Dependabot alerts for a service using gh CLI, reads the latest github_alerts_*.csv for enriched compliance context, reads pom.xml, classifies each dependency version type, and audits sibling group consistency.
-model: claude-sonnet-4-6
+model: claude-haiku-4-5-20251001
 tools:
   - powershell
 ---
@@ -31,6 +31,7 @@ $MANIFEST_PATH = "<MANIFEST_PATH>"
 $SOURCE_ROOT   = "<SOURCE_ROOT>"
 $CSV_GLOB      = "<CSV_GLOB_PATH>"
 $BUILD_TOOL    = "<BUILD_TOOL>"
+$GRADLE_CMD    = "<GRADLE_CMD>"
 $PAGE_SIZE     = "<PAGE_SIZE>"
 $AUTO_MINOR    = "<AUTO_MINOR>"
 $AUTO_CRITICAL = "<AUTO_CRITICAL>"
@@ -121,34 +122,51 @@ If CSV not found → log `[WARN] No CSV — continuing with gh CLI data only` an
 
 ---
 
-### 3. Discover and Read All pom.xml Files
+### 3. Discover and Read All Build Manifests
+
+Discover the manifest files for the configured build tool. For **Maven** these are `pom.xml` files; for **Gradle** they are `build.gradle`/`build.gradle.kts`, `settings.gradle(.kts)`, `gradle.properties`, and any applied `*.gradle` scripts (e.g. `codecoverage.gradle`, `gradle/*.gradle`).
 
 ```powershell
-$pomFiles = Get-ChildItem $REPO_ROOT -Recurse -Filter "pom.xml" |
-    Where-Object { $_.FullName -notlike "*\target\*" } |
-    Select-Object -ExpandProperty FullName
-Write-Host "Found $($pomFiles.Count) pom.xml file(s):"
-$pomFiles | ForEach-Object { Write-Host "  $_" }
+if ($BUILD_TOOL -eq 'gradle') {
+    $rawList = & $GIT_BASH -c "cd '$REPO_ROOT' && git ls-files '*.gradle' '*.gradle.kts' 'gradle.properties'"
+} else {
+    $rawList = & $GIT_BASH -c "cd '$REPO_ROOT' && git ls-files '*pom.xml'"
+}
+$manifestFiles = $rawList -split '\r?\n' |
+    Where-Object { $_ -and ($_ -notmatch '(^|/)(build|target|\.gradle)/') } |
+    ForEach-Object { Join-Path $REPO_ROOT ($_ -replace '/', '\') } |
+    Select-Object -Unique
+Write-Host "Found $($manifestFiles.Count) manifest file(s) for build_tool=$BUILD_TOOL:"
+$manifestFiles | ForEach-Object { Write-Host "  $_" }
 ```
 
-Read every file in full — do NOT truncate:
+`git ls-files` is near-instant and only returns tracked files — it never walks `.git/`, `build/`, `target/`, or `.gradle/`, so it avoids the slow full-repo recursion.
+
+Read each manifest, but surface only **dependency-relevant lines** (declarations, version properties, and pins) — do NOT dump entire files. Line numbers are included so @w2-fixer can locate each declaration:
 
 ```powershell
-$pomFiles | ForEach-Object {
-    $label = if ($_ -eq $MANIFEST_PATH) { "(root)" } else { "(module)" }
+if ($BUILD_TOOL -eq 'gradle') {
+    $relevant = 'implementation|api|compileOnly|runtimeOnly|testImplementation|classpath|resolutionStrategy|force|dependencySubstitution|substitute|platform|mavenBom|constraints|ext\[|ext\.|\.version|[\w.\-]+:[\w.\-]+:[\w.\-]+'
+} else {
+    $relevant = '<dependency>|</dependency>|<groupId>|<artifactId>|<version>|<properties>|</properties>|<dependencyManagement>|</dependencyManagement>|\.version>'
+}
+$manifestFiles | ForEach-Object {
+    $label = if ($_ -eq $MANIFEST_PATH) { "(root)" } else { "(module/script)" }
     Write-Host "=== $_ $label ==="
-    Get-Content $_ -Raw
+    Select-String -Path $_ -Pattern $relevant | ForEach-Object { "{0}: {1}" -f $_.LineNumber, $_.Line.Trim() }
     Write-Host ""
 }
 ```
 
-`$MANIFEST_PATH` is the root pom.xml. All discovered files may be edited by @w2-fixer.
+`$MANIFEST_PATH` is the root manifest (`pom.xml` for Maven, `build.gradle` for Gradle). All discovered files may be edited by @w2-fixer.
 
 ---
 
 ### 4. Classify Each Vulnerable Dependency
 
-For each alert from Step 1, search **all discovered pom.xml files** for a matching `<dependency>` block. Record the exact file path where the version is declared — @w2-fixer uses this path.
+For each alert from Step 1, search **all discovered manifest files** for a matching dependency declaration. Record the exact file path where the version is declared and the declaration type — @w2-fixer uses these.
+
+**Maven (`build_tool = maven`):**
 
 | Type | How to identify | Fix strategy |
 |---|---|---|
@@ -156,19 +174,31 @@ For each alert from Step 1, search **all discovered pom.xml files** for a matchi
 | **Property-backed** | `<version>${some.property}</version>` | Update property in `<properties>` block of whichever file defines it |
 | **BOM-managed** | No `<version>` tag in `<dependency>` | SKIP |
 
+**Gradle (`build_tool = gradle`):**
+
+| Type | How to identify | Fix strategy |
+|---|---|---|
+| **Inline** | Version literal in the coordinate, e.g. `implementation 'org.postgresql:postgresql:42.7.11'` (single/double quotes, or map `name:.., version:'..'`) | Update the version literal in that `build.gradle` |
+| **Property-backed** | Version comes from a property: `ext['jackson.version'] = '..'`, `ext.someVer = '..'`, or an entry in `gradle.properties` | Update the property value where it is defined |
+| **BOM / platform / transitive-managed** | No version on the declaration (managed by the Spring Boot plugin, `dependencyManagement { imports { mavenBom .. } }`, or `platform(..)`), OR the package is only pulled in transitively | Pin it: prefer a Spring-managed `ext['<name>.version']` property if one exists (e.g. `logback.version`); otherwise add/adjust a `resolutionStrategy.force 'group:artifact:SAFE'` entry inside the existing `configurations.all { resolutionStrategy { .. } }` block (repo already uses `force` + `dependencySubstitution` this way) |
+
+Note (Gradle): a coordinate may already be pinned via `resolutionStrategy.force` or `dependencySubstitution` in `configurations.all` — record that as the existing pin location for that package.
+
 **CVE deduplication:** Collapse multiple CVEs for the same package into one entry. Use the highest required safe version.
 
-Example entry:
+Example entries:
 ```
-[HIGH] jackson-databind — property(jackson.version) — 2.13.2 → 2.14.2 — CVE-2020-36518, CVE-2022-42003, CVE-2022-42004
-  Declared in: pom.xml (root)
+[HIGH] jackson-databind — gradle:BOM-managed(Spring Boot) — managed → 2.21.4 — CVE-... (fix via resolutionStrategy.force or ext['jackson.version'])
+  Declared in: build.gradle (configurations.all block)
+[HIGH] postgresql — gradle:inline — 42.7.11 → 42.7.11+ — CVE-...
+  Declared in: build.gradle (root, dependencies block)
 ```
 
 ---
 
 ### 5. Sibling Consistency Audit
 
-For each group in `$DEP_GROUPS`, search **all discovered pom.xml files** for each listed artifact and verify they share the same version.
+For each group in `$DEP_GROUPS`, search **all discovered manifest files** for each listed artifact and verify they share the same version.
 
 ```powershell
 $DEP_GROUPS | ForEach-Object {
@@ -216,7 +246,7 @@ Write-Host "CONTEXT_MAP_FILE: $contextMapFile"
 ```
 
 Emit **FIX_CONTEXT** inline (superset — for @w2-planner, @w2-fixer, @w2-verifier):
-- Section A: repo root, manifest root path, source root, all discovered pom.xml paths
+- Section A: repo root, manifest root path, source root, all discovered manifest paths (pom.xml for Maven; build.gradle / gradle.properties / settings.gradle / *.gradle for Gradle)
 - Section B: build config (build_tool, auto_approve_minor, auto_approve_critical)
 - Section C: full fix plan sorted by severity, each entry with `Declared in:` path, artifact/old-ver/safe-ver/CVEs/upgrade type
 - Section D: BOM-managed skips

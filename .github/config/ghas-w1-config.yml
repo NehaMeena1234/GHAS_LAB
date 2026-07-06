@@ -22,10 +22,10 @@ workflow_type: w1
 # ENVIRONMENT — identifies your project and local machine
 # --------------------------------------------------------------
 environment:
-  repo_owner: tanishq-sh17          # [REQUIRED] GitHub owner (org or user)
-  repo_name: HMS                    # [REQUIRED] GitHub repository name
-  service_name: HMS                 # [REQUIRED] Display name used in Jira tickets and reports
-  repo_root: C:\Users\TanishqShrivas\DummyProj\GHAS-dummy-projects\HMS  # [REQUIRED] Absolute path to repo root on this machine
+  repo_owner: mckesson                # [REQUIRED] GitHub owner (org or user). Applied to every repo in fetch_alerts.sh.
+#  repo_name:    # [OPTIONAL] Only for config-driven mode; script-driven uses fetch_alerts.sh
+#  service_name:  # [OPTIONAL] Not used in script-driven mode; CSV `service` = repo name
+#  repo_root: C:\MCKC-OPS  # [OPTIONAL] Absolute path to repo root. Leave commented to auto-detect from git root.
 
 
 # --------------------------------------------------------------
@@ -44,18 +44,29 @@ tools:
 # JIRA — project and ticket settings for alert ingestion
 # --------------------------------------------------------------
 jira:
-  site_url: https://tanishqshrivas.atlassian.net  # [REQUIRED] Your Atlassian site URL (no trailing slash)
-  project_key: HMS                  # [REQUIRED] Jira project key
+  site_url:  # [REQUIRED] Atlassian site base URL (no trailing slash). Board: /jira/software/c/projects/CONNECT/boards/10259. NOTE: the REST API base is taken from JIRA_BASE_URL in .env — set it to this same base URL.
+  project_key: [PROJECT_KEY]               # [REQUIRED] Jira project key
 
   # Labels added to every new ticket.
   # The service_name is ALWAYS appended automatically as an extra label.
-  labels: [GHAS]
+  labels: [Connect, GHAS, PortalSecurity]
 
   assignee: null                    # Jira accountId string, or null for unassigned
-  parent_jira: null                 # Parent epic key (e.g. HMS-5), or null. When set: (1) attached as parent on new tickets, (2) added to duplicate-search JQL. Null = search all epics.
-  search_labels: null               # Labels that must ALL appear on a ticket to match duplicate search. Null = defaults to jira.labels.
-  story_points: null                # Story points for new tickets (set to null if field not on screen)
-  team: null                        # Team name, or null to leave blank
+  parent_jira: CONNECT-1035                 # Parent epic key (e.g. CONNECT-1035), or null. When set: (1) attached as parent on new tickets, (2) added to duplicate-search JQL. Null = search all epics.
+  search_labels: Connect, GHAS               # Labels that must ALL appear on a ticket to match duplicate search. Null = defaults to jira.labels.
+  # Story points is a Jira CUSTOM field whose ID differs per instance (e.g. customfield_10016).
+  # Leave story_points null unless you also set story_points_field to the real field ID for
+  # the CONNECT board — otherwise ticket creation fails with a 400 (unknown field 'story_points').
+  story_points: null            # DISABLED: CONNECT Bug create screen has no Story Points field (400 if set). Set a real story_points_field ID below to re-enable.
+  # story_points_field: customfield_10016   # CONNECT board's Story Points field ID
+  team: TEAM_NAME                       # Human-readable team name (informational only).
+  # Atlassian "Team" field (customfield_15003, schema type "team") — sent on every new ticket.
+  # team_id must be the team's UUID (NOT the name). Find it on any existing ticket's Team field.
+  # Set BOTH to enable; leave team_id null to skip setting the Team field.
+  team_field: #  Team field ID
+  team_id:    # UUID for "MCKB2B Wizard"
+
+  application:                   # Application custom field (customfield_10400) - ID for "Connect Portal"
   priority: High                    # Ticket priority — set by business, not mapped per severity
   issue_type: Bug                   # Jira issue type (Bug / Task / Story / Security Finding)
 
@@ -68,14 +79,24 @@ jira:
   ticket_table_columns: [ghsa_id, cve_id, title, nonCompliant]
 
   # Status-aware duplicate detection.
-  # A NEW ticket is created only when the existing ticket's status is NOT in this list.
+  # A duplicate is detected when an existing ticket has the SAME parent (parent_jira)
+  # + the SAME search_labels + an active status below + a TITLE that refers to the same
+  # service (matched by full repo name or its distinctive slug). A NEW ticket is created
+  # only when no such active duplicate exists.
   skip_statuses_for_duplicate_check:
     - To Do
     - Funnel
     - Analysis
     - In Dev
+    - In Progress
     - Blocked
     - On Hold
+
+  # OPTIONAL — extra title phrases that identify a repo, for cases where the Jira title
+  # uses a name the automatic slug match can't derive from the repo name.
+  # Keyed by the exact GitHub repo name; values are phrases to look for in the title.
+  # service_title_aliases:
+  #   b2b-connect-portal-sso-auth: ["Portal Auth Lib", "SSO Auth"]
 
 
 # --------------------------------------------------------------
@@ -100,12 +121,18 @@ csv:
 
 # --------------------------------------------------------------
 # SERVICES — GitHub repositories to scan in Workflow 1
-# Add one entry per service/repository.
-# The GitHub owner is taken from environment.repo_owner.
 # --------------------------------------------------------------
-services:
-  - name: HMS                       # Service display name (used in Jira labels and CSV)
-    github_repo: HMS                # GitHub repository name (may differ from service name)
+# SCRIPT-DRIVEN MODE (current): the repository list is maintained
+# inside .github/scripts/fetch_alerts.sh (the REPOS loop). The
+# fetcher runs that script once for all repos under
+# environment.repo_owner. Leave `services:` commented in this mode.
+#
+# To switch to CONFIG-DRIVEN mode instead, uncomment `services:`
+# and list one entry per repo; each `name` becomes the Jira label
+# and CSV `service` value.
+#services:
+#  - name: b2b-connect-portal-useradmin-service
+#    github_repo: b2b-connect-portal-useradmin-service
 
 
 # --------------------------------------------------------------
@@ -113,11 +140,13 @@ services:
 # --------------------------------------------------------------
 validation:
   required_fields:
-    - environment.repo_owner
-    - environment.repo_name
-    - environment.service_name
-    - environment.repo_root
+#    - environment.repo_owner
+#    - environment.repo_name
+#    - environment.service_name
+#    - environment.repo_root
     - jira.site_url
     - jira.project_key
-  required_paths:
-    - environment.repo_root
+    - jira.parent_jira
+#  required_paths:
+#    - environment.repo_root
+

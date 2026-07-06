@@ -91,8 +91,16 @@ def validate(config_path: str) -> bool:
     # ── Workflow 1 checks ─────────────────────────────────────────
     if workflow_type in ("w1", "both"):
         services = get_nested(cfg, "services")
-        if not services:
-            errors.append("  [MISSING] services — at least one service entry is required (W1)")
+        fetch_script = get_nested(cfg, "scripts.fetch_alerts")
+        # Two supported modes:
+        #   config-driven : `services` lists the repos to scan
+        #   script-driven : the repo list lives inside the fetch script
+        # Only fail when neither source of repositories is available.
+        if not services and not fetch_script:
+            errors.append(
+                "  [MISSING] services — provide a `services` list, or set "
+                "`scripts.fetch_alerts` for script-driven mode (W1)"
+            )
 
         valid_columns = {"ghsa_id", "cve_id", "title", "severity", "created", "due", "ageDays", "nonCompliant", "url"}
         ticket_table_columns = get_nested(cfg, "jira.ticket_table_columns")
