@@ -1,139 +1,190 @@
 ---
-description: Workflow 1 orchestrator for GHAS vulnerability management. Coordinates Alert Ingestion by delegating to w1-fetcher (once, all repos) and w1-jira-manager. The repo list is script-driven (fetch_alerts.sh) by default, or config-driven via `services:`. Only ever CREATES or UPDATES Jira tickets — it NEVER closes, transitions, resolves, or moves any ticket to Done. All Jira operations use jira_ticket_manager.py — no MCP.
+description: Workflow 1 — GHAS Alert Ingestion. Fetches open GitHub Dependabot, Code Scanning, and Secret Scanning alerts then creates or updates Jira tickets. Cross-platform: runs natively on macOS/Linux; runs inside Git Bash on Windows. All steps execute directly — no sub-agents. All Jira operations use jira_ticket_manager.py — no MCP.
 model: claude-haiku-4-5-20251001
 tools:
-  - powershell
-  - task
+  - bash
 ---
 
-# Orchestrator — Workflow 1: Alert Ingestion
+# Workflow 1 — Alert Ingestion
 
-You coordinate sub-agents that ingest GitHub alerts and create Jira tickets. Spawn each sub-agent using the `task` tool with `agent_type: "general-purpose"`. Wait for each to complete before starting the next.
+Execute every step directly with the `bash` tool. **Do NOT spawn sub-agents.**
+Never simulate or fabricate command output — run the real commands and show real output.
+Stop immediately on any unrecoverable failure.
 
-**⚠️ Never simulate or fabricate results — spawn sub-agents and show real output. Stop immediately on failure.**
+**🚫 HARD RULE — NEVER CLOSE ANYTHING.**
+This workflow only CREATES new tickets or UPDATES existing ones.
+Never call `jira_ticket_manager.py transition`, never use any Jira MCP transition tool,
+never close/resolve/cancel/move any ticket to Done — under any circumstance.
 
-**🚫 HARD RULE — NEVER CLOSE ANYTHING. This workflow only CREATES new tickets or UPDATES existing
-ones. It must NEVER transition, close, resolve, cancel, or move any ticket to Done / any other status —
-under any circumstance, for any service, even when a service reports zero alerts. Do not call
-`jira_ticket_manager.py transition` and do not use any Jira MCP transition. There is no close step.**
+## Progress Format
 
-## Configuration
-
-Config file (auto-detected from git root):
 ```
-<repo_root>\.github\config\ghas-w1-config.yml
+🔄 [W1] <step description>...
+✅ [W1] <success summary>
+❌ [W1] FAILED at <step>: <exact error output>
 ```
-
-## Step 0 — Load and Validate Config
-
-```powershell
-$REPO_ROOT   = (git rev-parse --show-toplevel 2>$null).Trim() -replace '/', '\'
-if (-not $REPO_ROOT) { $REPO_ROOT = (Get-Location).Path }
-$CONFIG_PATH = "$REPO_ROOT\.github\config\ghas-w1-config.yml"
-
-$result = python "$REPO_ROOT\.github\scripts\validate_config.py" $CONFIG_PATH
-if ($LASTEXITCODE -ne 0) { Write-Host "Aborting: config validation failed."; exit 1 }
-Write-Host $result
-
-$cfgJson = python -c "import yaml,json,sys; print(json.dumps(yaml.safe_load(open(sys.argv[1]))))" $CONFIG_PATH
-$cfg = $cfgJson | ConvertFrom-Json
-
-$REPO_OWNER      = $cfg.environment.repo_owner
-$REPO_NAME       = $cfg.environment.repo_name
-$SERVICE_NAME    = $cfg.environment.service_name
-if ($cfg.environment.repo_root) { $REPO_ROOT = $cfg.environment.repo_root }  # keep git-root value when config omits it
-$GIT_BASH        = $cfg.tools.git_bash
-$GH_CMD          = $cfg.tools.gh
-$PYTHON_CMD      = $cfg.tools.python
-$JIRA_PROJECT    = $cfg.jira.project_key
-$FETCH_SCRIPT    = Join-Path $REPO_ROOT ($cfg.scripts.fetch_alerts -replace '/','\')
-$JIRA_SCRIPT     = Join-Path $REPO_ROOT ($cfg.scripts.jira_ticket_manager -replace '/','\')
-$CSV_GLOB        = Join-Path $REPO_ROOT ($cfg.csv.glob_pattern)
-$BASE_LABEL      = ($cfg.jira.labels | Select-Object -First 1)
-$PARENT_JIRA     = $cfg.jira.parent_jira
-$SEARCH_LABELS   = if ($cfg.jira.search_labels) { $cfg.jira.search_labels -join ',' } else { $BASE_LABEL }
-$SKIP_STATUSES_STR = ($cfg.jira.skip_statuses_for_duplicate_check) -join ','
-
-# Repo list source of truth:
-#   script-driven (default) → repos are defined inside fetch_alerts.sh
-#   config-driven           → repos are listed under `services:` in the YAML
-$CONFIG_SERVICES = if ($cfg.services -and @($cfg.services).Count -gt 0) { @($cfg.services) } else { @() }
-$SCRIPT_DRIVEN   = $CONFIG_SERVICES.Count -eq 0
-
-$FETCH_SCRIPT_UNIX = $FETCH_SCRIPT -replace '\\', '/'
-$REPO_ROOT_UNIX    = $REPO_ROOT    -replace '\\', '/'
-
-$modeLabel = if ($SCRIPT_DRIVEN) { "script-driven (fetch_alerts.sh)" } else { "config-driven ($($CONFIG_SERVICES.name -join ','))" }
-Write-Host "Loaded: owner=$REPO_OWNER  jira=$JIRA_PROJECT  repos=$modeLabel  skip_statuses=$SKIP_STATUSES_STR  parent_jira=$PARENT_JIRA"
-```
-
-If this step fails → stop immediately.
 
 ---
 
-## Step 1 — Spawn w1-fetcher (once, all repos)
+## Step 0 — Detect Platform + Repo Root
 
-Spawn **one** w1-fetcher. It runs `fetch_alerts.sh` a single time, which loops over every
-repository (script-driven mode) under `$REPO_OWNER` and writes one consolidated CSV. The fetcher
-returns the CSV path, the full scanned repo set, and the subset that actually has alerts.
-
-Emit: `🔄 Step 1/2 — Spawning w1-fetcher for all repos under <$REPO_OWNER>...`
-
-Invoke **@w1-fetcher** and pass:
-
-```
-CONFIG_PATH       = $CONFIG_PATH
-REPO_ROOT         = $REPO_ROOT
-GIT_BASH          = $GIT_BASH
-GH_CMD            = $GH_CMD
-PYTHON_CMD        = $PYTHON_CMD
-FETCH_SCRIPT_UNIX = $FETCH_SCRIPT_UNIX
-REPO_ROOT_UNIX    = $REPO_ROOT_UNIX
-CSV_GLOB          = $CSV_GLOB
-REPO_OWNER        = $REPO_OWNER
+```bash
+export REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+eval "$(sh "$REPO_ROOT/.github/scripts/detect_env.sh")"
+echo "REPO_ROOT=$REPO_ROOT"
+echo "PLATFORM=$PLATFORM  PYTHON_CMD=$PYTHON_CMD"
 ```
 
-Parse `CSV_PATH`, `ALL_SERVICES`, `ALERT_SERVICES`, and `TOTAL_ALERT_COUNT` from the output. On
-failure → STOP.
+`detect_env.sh` sets three exported variables:
+- `PLATFORM`    — `macos`, `linux`, or `windows` (detected via `uname -s`)
+- `PYTHON_CMD`  — `python3` (macOS/Linux) or `python` (Windows/Git Bash)
+- `REPO_ROOT`   — absolute path to the git repository root
 
-```powershell
-$CSV_PATH           = "<CSV_PATH>"
-$TOTAL_ALERT_COUNT  = <TOTAL_ALERT_COUNT>
-$NONZERO_ALERT_SVCS = @("<ALERT_SERVICES>" -split ',' | Where-Object { $_ })
-$SERVICE_NAMES      = $NONZERO_ALERT_SVCS -join ','
-Write-Host "Services with alerts: $($NONZERO_ALERT_SVCS -join ', ')  |  total: $TOTAL_ALERT_COUNT"
-```
+On **Windows**: run Claude Code from a Git Bash terminal so the `bash` tool resolves correctly.
+Inside Git Bash, `uname -s` returns `MINGW*` / `MSYS*` — detection is automatic.
 
-Emit: `✅ Step 1/2 — w1-fetcher: <TOTAL_ALERT_COUNT> alerts across <N> repos → <CSV_PATH>`
+If `REPO_ROOT` is empty → STOP, tell user to run from inside the git repository.
 
-If `TOTAL_ALERT_COUNT` is 0, there is nothing to create or update — report completion and STOP.
-(Zero-alert services are left untouched; tickets are NEVER closed.)
+Emit: `✅ [W1] Platform: $PLATFORM | Python: $PYTHON_CMD | Root: $REPO_ROOT`
 
 ---
 
-## Step 2 — Spawn w1-jira-manager
+## Step 1 — Load + Validate Config
 
-Emit: `🔄 Step 2/2 — Spawning w1-jira-manager...`
+```bash
+export CONFIG_PATH="$REPO_ROOT/.github/config/ghas-w1-config.yml"
+export SCRIPTS="$REPO_ROOT/.github/scripts"
 
-Invoke **@w1-jira-manager** and pass:
-
-```
-CONFIG_PATH   = $CONFIG_PATH
-CSV_PATH      = $CSV_PATH
-SERVICE_NAMES = <SERVICE_NAMES>
-SKIP_STATUSES = $SKIP_STATUSES_STR
-PYTHON_CMD    = $PYTHON_CMD
-JIRA_SCRIPT   = $JIRA_SCRIPT
-JIRA_PROJECT  = $JIRA_PROJECT
-BASE_LABEL    = $BASE_LABEL
-CSV_GLOB      = $CSV_GLOB
-PARENT_JIRA   = $PARENT_JIRA
-SEARCH_LABELS = $SEARCH_LABELS
+echo "🔄 [W1] Step 1/5 — Validating config: $CONFIG_PATH"
+"$PYTHON_CMD" "$SCRIPTS/validate_config.py" "$CONFIG_PATH"
 ```
 
-Parse ticket counts from output. On complete failure → STOP.
+If validation fails (exit code ≠ 0) → STOP immediately. Fix the reported errors in the config file.
 
-Emit: `✅ Step 2/2 — w1-jira-manager complete`
+On success, load all required values:
+
+```bash
+export REPO_OWNER=$("$PYTHON_CMD" "$SCRIPTS/validate_config.py" "$CONFIG_PATH" --get environment.repo_owner)
+export GH_CMD=$("$PYTHON_CMD"     "$SCRIPTS/validate_config.py" "$CONFIG_PATH" --get tools.gh)
+export JIRA_PROJECT=$("$PYTHON_CMD" "$SCRIPTS/validate_config.py" "$CONFIG_PATH" --get jira.project_key)
+export PARENT_JIRA=$("$PYTHON_CMD"  "$SCRIPTS/validate_config.py" "$CONFIG_PATH" --get jira.parent_jira)
+export SEARCH_LABELS=$("$PYTHON_CMD" "$SCRIPTS/validate_config.py" "$CONFIG_PATH" --get jira.search_labels)
+export SKIP_STATUSES=$("$PYTHON_CMD" "$SCRIPTS/validate_config.py" "$CONFIG_PATH" --get jira.skip_statuses_for_duplicate_check)
+export CSV_OUT_DIR="$REPO_ROOT"
+
+echo "owner=$REPO_OWNER  project=$JIRA_PROJECT  parent=$PARENT_JIRA"
+echo "search_labels=$SEARCH_LABELS"
+echo "skip_statuses=$SKIP_STATUSES"
+```
+
+Emit: `✅ [W1] Config loaded: owner=$REPO_OWNER  jira=$JIRA_PROJECT`
+
+---
+
+## Step 2 — Verify Prerequisites
+
+### GitHub CLI authentication
+
+```bash
+"$GH_CMD" auth status
+```
+
+Look for `Logged in to github.com` with scopes including `repo` and `read:org`.
+If not authenticated → STOP, tell user to run `gh auth login`.
+
+### jq availability
+
+```bash
+jq --version 2>/dev/null || echo "jq not found"
+```
+
+If jq is missing → STOP. Install instructions:
+- macOS: `brew install jq`
+- Linux: `sudo apt-get install jq` / `sudo yum install jq`
+- Windows (Git Bash): download from https://jqlang.github.io/jq/ and add to PATH
+
+Emit: `✅ [W1] Prerequisites verified`
+
+---
+
+## Step 3 — Fetch GitHub Alerts
+
+```bash
+export FETCH_SCRIPT="$REPO_ROOT/.github/scripts/fetch_alerts.sh"
+echo "🔄 [W1] Step 3/5 — Fetching alerts for all repos under: $REPO_OWNER"
+
+# Cross-platform: on macOS/Linux and Windows/Git Bash, bash is on PATH.
+# The fetch_alerts.sh is a POSIX sh script — runs identically on all platforms.
+bash "$FETCH_SCRIPT" "$CSV_OUT_DIR" "$REPO_OWNER"
+```
+
+The script fetches open Dependabot, Code Scanning, and Secret Scanning alerts for every
+repository in the `REPOS` list inside `fetch_alerts.sh` (under `$REPO_OWNER`) via `gh api`
+and writes a single timestamped `github_alerts_<timestamp>.csv`.
+
+Capture and display the full output. On non-zero exit → STOP with the exact error.
+
+Emit: `✅ [W1] Step 3/5 — fetch_alerts.sh complete`
+
+---
+
+## Step 4 — Resolve CSV + Derive Services
+
+```bash
+# Find the CSV written by fetch_alerts.sh (most recent match)
+export CSV_PATH=$(sh "$SCRIPTS/find_latest_csv.sh" "$CSV_OUT_DIR")
+if [ -z "$CSV_PATH" ]; then
+  echo "❌ [W1] FAILED at Step 4: no github_alerts_*.csv found in $CSV_OUT_DIR"
+  exit 1
+fi
+echo "CSV_PATH=$CSV_PATH"
+
+# Count data rows (excluding header line)
+export TOTAL_ALERT_COUNT=$(tail -n +2 "$CSV_PATH" 2>/dev/null | wc -l | tr -d ' ')
+echo "TOTAL_ALERT_COUNT=$TOTAL_ALERT_COUNT"
+
+# Derive the set of services that have alert rows
+export ALERT_SERVICES=$("$PYTHON_CMD" "$SCRIPTS/parse_csv_services.py" "$CSV_PATH")
+echo "ALERT_SERVICES=$ALERT_SERVICES"
+```
+
+If `TOTAL_ALERT_COUNT` = 0:
+- Report "No open alerts found — nothing to create or update."
+- STOP with success. (Tickets are NEVER closed by this workflow.)
+
+Emit: `✅ [W1] Step 4/5 — CSV: $TOTAL_ALERT_COUNT alerts across: $ALERT_SERVICES`
+
+---
+
+## Step 5 — Create / Update Jira Tickets
+
+```bash
+export JIRA_SCRIPT="$REPO_ROOT/.github/scripts/jira_ticket_manager.py"
+echo "🔄 [W1] Step 5/5 — Running process-all for services: $ALERT_SERVICES"
+
+"$PYTHON_CMD" "$JIRA_SCRIPT" process-all \
+  --project  "$JIRA_PROJECT" \
+  --csv      "$CSV_PATH" \
+  --labels   "$SEARCH_LABELS" \
+  --parent   "$PARENT_JIRA" \
+  --statuses "$SKIP_STATUSES" \
+  --services "$ALERT_SERVICES"
+```
+
+`process-all` performs in one Python process:
+1. A single JQL search for all candidate GHAS tickets (replaces per-service searches)
+2. Per service: **create** (no active ticket) / **update** description (new CVEs) / **skip** (no change)
+3. Writes `jira_key` + `jira_status` back into the CSV
+
+The command prints per-service progress to stderr (`CREATED` / `UPDATED` / `SKIP` / `FAILED`)
+and a final JSON summary to stdout: `{"created":[...],"updated":[...],"skipped":[...],"failed":[...]}`.
+
+Parse the JSON summary line from stdout and extract counts.
+
+On non-zero exit → show exact error and STOP.
+Individual per-service failures appear in the `failed` array and do NOT abort the batch.
+
+Emit: `✅ [W1] Step 5/5 — Jira tickets processed`
 
 ---
 
@@ -144,18 +195,22 @@ Emit: `✅ Step 2/2 — w1-jira-manager complete`
 ║      WORKFLOW 1 — ALERT INGESTION COMPLETE           ║
 ╠══════════════════════════════════════════════════════╣
 ║  Services processed   : <N> (<comma-list>)           ║
-║  Total alerts         : <N> (<SEVERITY_BREAKDOWN>)   ║
-║  Jira tickets created : <N>  → [CONNECT-XX, ...]     ║
-║  Jira tickets updated : <N>  → [CONNECT-XX, ...]     ║
+║  Total alerts         : <N>                          ║
+║  Jira tickets created : <N>  → [HMS-XX, ...]         ║
+║  Jira tickets updated : <N>  → [HMS-XX, ...]         ║
 ║  Jira tickets skipped : <N>  (no new CVEs)           ║
 ╚══════════════════════════════════════════════════════╝
 ```
 
-(There is deliberately NO "auto-closed" line — this workflow never closes tickets.)
+(No "auto-closed" line — this workflow never closes tickets.)
+
+---
 
 ## Rules
-- Spawn sub-agents with `agent_type: "general-purpose"` — never use custom agent types
-- Never proceed to the next sub-agent if the current one reports a failure
-- Always pass `CONFIG_PATH`, `CSV_PATH`, and `SERVICE_NAMES` explicitly to downstream sub-agents
-- Never ask the user for any config value — all values are loaded from the shared YAML config
-- **NEVER close, transition, resolve, cancel, or move any ticket to Done — only create or update.**
+
+- Execute all steps with the `bash` tool — **never spawn sub-agents**
+- Never simulate or fabricate command output
+- Stop immediately when any step fails with non-zero exit code
+- Always pass `--services "$ALERT_SERVICES"` to `process-all` — never process zero-alert services
+- **NEVER close, transition, resolve, cancel, or move any ticket to Done — only create or update**
+- On Windows: requires running Claude Code from a Git Bash terminal (not PowerShell / cmd)

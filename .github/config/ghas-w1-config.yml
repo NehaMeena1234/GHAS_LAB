@@ -32,12 +32,28 @@ environment:
 # TOOLS — CLI tool locations
 # Override if a tool is not on PATH or lives in a non-standard place.
 # Use just the binary name (e.g. "gh") if it is on PATH.
+#
+# CROSS-PLATFORM NOTE:
+#   detect_env.sh auto-detects PLATFORM and PYTHON_CMD at runtime,
+#   so in most cases you do not need to change these values.
 # --------------------------------------------------------------
 tools:
-  git_bash: "C:\\Program Files\\Git\\bin\\bash.exe"  # Windows (Git for Windows default). macOS/Linux: change to "bash".
+  # Shell interpreter for running .sh scripts.
+  #   macOS / Linux : "bash"  ← default, bash is on PATH
+  #   Windows       : full path to Git Bash, e.g.
+  #                   "C:\\Program Files\\Git\\bin\\bash.exe"
+  #   The alert-ingestion-orchestrator reads this value only on Windows
+  #   (when not already running inside Git Bash).
+  git_bash: "bash"
+
   gh: gh                            # GitHub CLI binary
-  jq: jq                            # jq binary
-  python: python                    # Python 3 binary
+  jq: jq                            # jq binary (brew install jq / apt install jq)
+
+  # Python interpreter.
+  #   macOS / Linux : "python3"  ← default
+  #   Windows       : "python"   (Git for Windows ships Python as "python")
+  #   detect_env.sh overrides this automatically based on OS at runtime.
+  python: python3
 
 
 # --------------------------------------------------------------
