@@ -42,7 +42,7 @@ trap 'rm -f "$_gh_out" "$_gh_err"' EXIT
 # Format: "<repo_name> <application_label>"
 # --------------------------------------------------------------
 REPOS='
-# REPOS PORTAL
+GHAS_LAB GHAS_LAB
 '
 
 _gh_out=$(mktemp)

@@ -523,12 +523,6 @@ def build_adf_description(service_name, grouped_alerts):
         for a in ss_alerts:
             content.append(_para(_text(f"• {a.get('title','—')} | {a.get('url','—')}")))
 
-    content.append({"type": "rule"})
-    content.append(_para({
-        "type": "text", "text": "Auto-created by GHAS Vulnerability Management — Workflow 1 / Jira Manager",
-        "marks": [{"type": "em"}],
-    }))
-
     return {"version": 1, "type": "doc", "content": content}
 
 
