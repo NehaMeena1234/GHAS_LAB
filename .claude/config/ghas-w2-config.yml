@@ -23,10 +23,10 @@ workflow_type: w2
 # ENVIRONMENT — identifies your project and local machine
 # --------------------------------------------------------------
 environment:
-  repo_owner: tanishq-sh17          # [REQUIRED] GitHub owner (org or user)
-  repo_name: HMS                    # [REQUIRED] GitHub repository name
-  service_name: HMS                 # [REQUIRED] Display name used in Jira tickets and reports
-  repo_root: C:\Users\TanishqShrivas\DummyProj\GHAS-dummy-projects\HMS  # [REQUIRED] Absolute path to repo root on this machine
+  repo_owner: mckesson              # [REQUIRED] GitHub owner (org or user)
+  repo_name:     # [REQUIRED] GitHub repository name (the service to resolve)
+  service_name:  # [REQUIRED] Display name used in Jira tickets/reports; matches CSV `service` and the Jira label
+  repo_root: C:\MCKC-OPS\b2b-connect-portal-useradmin-service  # [REQUIRED] Absolute path to repo root on this machine
 
 
 # --------------------------------------------------------------
@@ -46,11 +46,13 @@ tools:
 # JIRA — Workflow 2 ticket interaction settings
 # --------------------------------------------------------------
 jira:
-  site_url: https://tanishqshrivas.atlassian.net  # [REQUIRED] Your Atlassian site URL (no trailing slash)
-  project_key: HMS                  # [REQUIRED] Jira project key
+  site_url:  # [REQUIRED] Atlassian site base URL (no trailing slash). Board: /jira/software/c/projects/CONNECT/boards/10259. NOTE: REST base is taken from JIRA_BASE_URL in .env — set it to this same base URL.
+  project_key:               # [REQUIRED] Jira project key
 
   # Labels used to search for open tickets when no Jira ID is provided.
-  labels: [GHAS]
+  # First label is the base label; service_name label is added to narrow the search.
+  # Must match the labels Workflow 1 puts on the ticket it creates.
+  labels: [Connect, GHAS]
 
   # Status categories used to search for open tickets.
   open_status_categories: ["To Do", "In Progress"]
@@ -83,10 +85,16 @@ csv:
 # --------------------------------------------------------------
 workflow2:
   # Build toolchain
-  build_tool: maven                 # Build tool: maven | gradle
+  build_tool: gradle                # Build tool: maven | gradle (this repo uses Gradle)
   maven_path: mvn                   # Maven binary; override if mvn is not on PATH
   gradle_path: ./gradlew            # Gradle wrapper path, relative to repo_root
   test_command: null                # Custom test command; null = default (mvn test / gradle test)
+
+  # --- Build performance (reduce TIME; never reduce validation) ---
+  build_cache: true          # Gradle --build-cache (reuse warm cache)
+  parallel_build: true       # Gradle --parallel
+  offline_build: false       # MUST stay false: version bumps need network to download new deps
+  combine_compile_test: true # run compile + test in ONE warm daemon call (not two cold JVMs)
 
   # Application start command for the smoke check.
   # null = auto-detect: maven → "spring-boot:run", gradle → "bootRun"
@@ -98,7 +106,7 @@ workflow2:
   coverage_report_path: null
 
   # Project manifest file (relative to repo_root)
-  manifest_path: pom.xml            # pom.xml for Maven projects; build.gradle for Gradle
+  manifest_path: build.gradle       # pom.xml for Maven projects; build.gradle for Gradle
 
   # Java source root for impact analysis (relative to repo_root)
   source_root: src/main/java
@@ -107,6 +115,10 @@ workflow2:
   smoke_check_url: http://localhost:8080/api/v1/swagger-ui/index.html
   smoke_check_timeout_seconds: 60       # Seconds to wait for app startup before health probe
   smoke_check_request_timeout_seconds: 15  # HTTP request timeout for the health probe itself
+
+  # Smoke check control
+  smoke_check_enabled: true             # false = skip the app-boot smoke check entirely
+  smoke_check_poll_interval_seconds: 5  # poll health every N s, exit early on HTTP 200 (no fixed wait)
 
   # Human-approval gate overrides
   auto_approve_minor: false         # true = MINOR version upgrades skip the approval prompt
