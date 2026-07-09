@@ -54,6 +54,8 @@ jira:
   # Must match the labels Workflow 1 puts on the ticket it creates.
   labels: [Connect, GHAS]
 
+
+
   # Status categories used to search for open tickets.
   open_status_categories: ["To Do", "In Progress"]
 
