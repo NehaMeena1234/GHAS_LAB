@@ -116,21 +116,6 @@ Capture: `CHANGE_PLAN`.
 
 ## Step 3 — User Review Loop (Plan Revision counter)
 
-### 3a — Check Auto-Approve
-
-```bash
-APPROVAL_STATUS=$(bash .github/scripts/check_auto_approve.sh \
-  "$CHANGE_PLAN" "$AUTO_MINOR" "$AUTO_CRITICAL")
-
-if [ "$APPROVAL_STATUS" = "auto-approved" ]; then
-  APPROVED_FIXES="$CHANGE_PLAN"
-  GATE3_DECISION="auto-approved"
-  # Skip to Step 4
-fi
-```
-
-### 3b — Manual Review (if not auto-approved)
-
 Display `CHANGE_PLAN` in full, then **use `ask_user`**:
 
 ```

@@ -122,13 +122,6 @@ workflow2:
   smoke_check_enabled: true             # false = skip the app-boot smoke check entirely
   smoke_check_poll_interval_seconds: 5  # poll health every N s, exit early on HTTP 200 (no fixed wait)
 
-  # Human-approval gate overrides
-  auto_approve_minor: false         # true = MINOR version upgrades skip the approval prompt
-  # WARNING: setting auto_approve_critical: true skips human review for ALL CRITICAL fixes,
-  # including MAJOR version bumps with breaking API changes. Keep false unless you have
-  # pre-verified that every critical upgrade in the plan is safe to apply automatically.
-  auto_approve_critical: false      # true = CRITICAL fixes skip the approval prompt
-
   # GitHub API pagination
   dependabot_api_page_size: 100
 
