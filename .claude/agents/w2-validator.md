@@ -1,5 +1,5 @@
 ---
-description: Workflow 2 / Sub-Agent 4 — Validates manifest fixes by running dependency:tree, compile, unit tests, and an application smoke check. On any failure, captures FAILURE_CONTEXT and reports it to the orchestrator — never reverts anything.
+description: Workflow 2 / Sub-Agent 4 — Validates manifest fixes by running dependency:tree, then compile+test in a single parallel Gradle invocation (--build-cache --parallel), and an application smoke check. Produces VALIDATION_RESULTS that w2-verifier reads directly — verifier must not re-run these steps. On any failure, captures FAILURE_CONTEXT and reports to the orchestrator — never reverts anything.
 model: claude-haiku-4-5-20251001
 tools:
   - powershell
@@ -23,6 +23,7 @@ $REPO_ROOT     = "<REPO_ROOT>"
 $GIT_BASH      = "<GIT_BASH>"
 $BUILD_TOOL    = "<BUILD_TOOL>"
 $MVN_CMD       = "<MVN_CMD>"
+$GRADLE_CMD    = "<GRADLE_CMD>"
 $TEST_CMD      = "<TEST_CMD>"
 $SMOKE_URL     = "<SMOKE_URL>"
 $SMOKE_TIMEOUT = "<SMOKE_TIMEOUT>"
@@ -34,6 +35,9 @@ $SAFE_SVC      = $SERVICE_NAME -replace '[^a-zA-Z0-9]', '-'
 if ($START_CMD_CFG -and $START_CMD_CFG -ne '') {
     $SMOKE_START_FILE = $GIT_BASH
     $SMOKE_START_ARGS = @('-c', $START_CMD_CFG)
+} elseif ($BUILD_TOOL -eq 'gradle') {
+    $SMOKE_START_FILE = $GRADLE_CMD
+    $SMOKE_START_ARGS = @('bootRun')
 } else {
     $SMOKE_START_FILE = $MVN_CMD
     $SMOKE_START_ARGS = @('spring-boot:run')
@@ -52,10 +56,16 @@ Use `$MVN_CMD` everywhere — not hardcoded `mvn`.
 ### 1. Dependency Tree Check
 
 ```powershell
-& $MVN_CMD dependency:tree -Dincludes=<groupId>:<artifactId> -q
+if ($BUILD_TOOL -eq 'gradle') {
+    & $GRADLE_CMD dependencies --configuration runtimeClasspath
+} else {
+    & $MVN_CMD dependency:tree -Dincludes=<groupId>:<artifactId> -q
+}
 ```
 
-If old vulnerable version still appears (transitive pull): add a `<dependencyManagement>` override and re-run to confirm.
+If old vulnerable version still appears (transitive pull):
+- **Maven**: add a `<dependencyManagement>` override and re-run to confirm.
+- **Gradle**: add a `resolutionStrategy.force` or `constraints` block and re-run to confirm.
 
 On failure:
 ```
@@ -63,55 +73,41 @@ FAILURE_CONTEXT:
   Step    : dependency_tree
   Error   : <first 20 lines>
   Suspect : <package>
-  Detail  : dependency:tree command exited non-zero
+  Detail  : dependency tree check exited non-zero
 ```
 Stop — do NOT continue to Step 2.
 
 ---
 
-### 2. Compile Check
+### 2. Compile + Test (single parallel invocation)
+
+Run compile and unit tests together in one pass. For Gradle, `--build-cache --parallel` avoids redundant task execution across subprojects:
 
 ```powershell
-& $MVN_CMD compile
+if ($BUILD_TOOL -eq 'gradle') {
+    & $GRADLE_CMD compileJava test --build-cache --parallel
+} elseif ($TEST_CMD) {
+    Invoke-Expression $TEST_CMD
+} else {
+    & $MVN_CMD test   # Maven test = compile + test in one pass
+}
 ```
 
-On failure:
+Capture the full output — w2-verifier reads `VALIDATION_RESULTS` for compile and test outcomes and **must not re-run these steps**.
+
+On compile failure OR test failure:
 ```
 FAILURE_CONTEXT:
-  Step    : compile
-  Error   : <first 20 lines>
+  Step    : compile_test
+  Error   : <first 20 lines — include compile errors and failing test names>
   Suspect : <package>
-  Detail  : <relevant stack trace excerpt>
+  Detail  : <relevant error/stack excerpt>
 ```
 Stop — do NOT continue to Step 3.
 
 ---
 
-### 3. Unit Tests
-
-```powershell
-if ($TEST_CMD) {
-    Invoke-Expression $TEST_CMD
-} elseif ($BUILD_TOOL -eq 'gradle') {
-    & $GRADLE_CMD test
-} else {
-    & $MVN_CMD test
-}
-```
-
-On failure:
-```
-FAILURE_CONTEXT:
-  Step    : unit_tests
-  Error   : <failing test names and first error>
-  Suspect : <package>
-  Detail  : Tests run: X, Failures: X, Errors: X
-```
-Stop — do NOT continue to Step 4.
-
----
-
-### 4. Application Start Smoke Check
+### 3. Application Start Smoke Check
 
 ```powershell
 Set-Location $REPO_ROOT
@@ -178,9 +174,10 @@ Dependency tree confirmations:
 
 Build checks:
   dependency tree   : ✅ PASSED
-  compile           : ✅ PASSED
-  tests             : ✅ PASSED
+  compile + tests   : ✅ PASSED  (gradle compileJava test --build-cache --parallel)
   health check      : ✅ PASSED / ⚠️ SKIPPED
+
+Test summary        : Tests run: X, Failures: 0, Errors: 0, Skipped: X
 
 SMOKE_STATUS: passed | skipped
 VALIDATION_STATUS: passed
@@ -192,8 +189,7 @@ VALIDATION RESULTS
 ─────────────────────────────────────────
 Build checks:
   dependency tree   : ✅/❌
-  compile           : ✅/❌ (if reached)
-  tests             : ✅/❌ (if reached)
+  compile + tests   : ✅/❌ (if reached)
   health check      : ✅/❌ (if reached)
 
 FAILURE_CONTEXT:
@@ -209,6 +205,6 @@ VALIDATION_STATUS: failed
 ## Rules
 - Never revert any fix
 - Stop immediately on any failure — do not run further steps
-- Always re-run `dependency:tree` after adding a `<dependencyManagement>` override
-- `passed` only when all four steps complete without error
+- Always re-run the dependency tree check after adding an override (`<dependencyManagement>` for Maven, `resolutionStrategy.force` for Gradle)
+- `passed` only when all three steps complete without error (dep tree + compile/test combined + smoke check)
 - Always emit `SMOKE_STATUS: passed | skipped | failed` as a separate field — `VALIDATION_STATUS: passed` does NOT imply the smoke check ran
