@@ -22,20 +22,19 @@ You coordinate sub-agents that fix Dependabot vulnerabilities, validate fixes, v
 
 ## Retry Counters
 
-Four counters, max attempts from `ghas-w2-config.yml` (default 3 each). When exceeded → escalation message, stop.
+Three counters, max attempts from `ghas-w2-config.yml` (default 3 each). When exceeded → escalation message, stop.
 
 | Counter | Trigger | Escalation |
 |---|---|---|
 | `PLAN_REVISION_ATTEMPTS` | User plan feedback | `"Escalate to team"` |
 | `BUILD_FAILURE_ATTEMPTS` | Build/test failure | `"Escalate to engineer"` |
-| `VERIFY_FIX_ATTEMPTS` | Verifier issues | `"Manual code review required"` |
 | `REVIEW_FIX_ATTEMPTS` | Human requests changes | `"Reassign task"` |
 
 ## Progress Format
 
 ```
-🔄 Step N/9 — <action>
-✅ Step N/9 — <outcome>
+🔄 Step N/6 — <action>
+✅ Step N/6 — <outcome>
 ```
 
 ## Required Input
@@ -166,7 +165,7 @@ FAILURE_CONTEXT=""
 ATTEMPT=1
 ```
 
-### 5a — @fixer (`model: sonnet`)
+### 4a — @fixer (`model: sonnet`)
 
 Pass pre-loaded variables:
 
@@ -185,6 +184,8 @@ ATTEMPT="$ATTEMPT"
 ```
 
 Capture: `FIXES_APPLIED`, `FIXES_SKIPPED`.
+
+---
 
 ### 4b — @validator (`model: fable`)
 
@@ -212,6 +213,8 @@ FIXES_APPLIED="$FIXES_APPLIED"
 ```
 
 Capture: `VALIDATION_RESULTS`, `VALIDATION_STATUS`, `FAILURE_CONTEXT`, `CVE_VERIFICATION_STATUS`.
+
+---
 
 ### 4c — Handle Failure
 

@@ -17,7 +17,7 @@ fi
 export REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
 export CONFIG_PATH="$REPO_ROOT/.github/config/ghas-w2-config.yml"
 
-echo "🔄 [W2] Step 0/9 — Loading config: $CONFIG_PATH"
+echo "🔄 [W2] Step 0/6 — Initializing orchestrator"
 
 # Validate config
 python3 "$REPO_ROOT/.github/scripts/validate_config.py" "$CONFIG_PATH"
@@ -81,7 +81,7 @@ mkdir -p "$FIX_REPORTS_DIR"
 
 echo "✅ [W2] Fix report will be written to: $FIX_REPORT_PATH"
 echo "✅ [W2] All sub-agent variables resolved — plan_max=$MAX_PLAN_REVISION  build_max=$MAX_BUILD_FAILURE  verify_max=$MAX_VERIFY_FIX  review_max=$MAX_REVIEW_FIX"
-echo "✅ [W2] Step 0/9 — Initialization complete"
+echo "✅ [W2] Step 0/6 — Initialization complete"
 
 # Export JIRA_TICKET_ID for later steps
 export JIRA_TICKET_ID

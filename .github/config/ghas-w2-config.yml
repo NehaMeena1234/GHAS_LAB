@@ -87,7 +87,7 @@ csv:
 # --------------------------------------------------------------
 workflow2:
   # Build toolchain
-  build_tool: gradle                # Build tool: maven | gradle (this repo uses Gradle)
+  build_tool: maven                 # Build tool: maven | gradle (this repo uses Maven)
   maven_path: mvn                   # Maven binary; override if mvn is not on PATH
   gradle_path: ./gradlew            # Gradle wrapper path, relative to repo_root
   test_command: null                # Custom test command; null = default (mvn test / gradle test)
@@ -108,7 +108,7 @@ workflow2:
   coverage_report_path: null
 
   # Project manifest file (relative to repo_root)
-  manifest_path: build.gradle       # pom.xml for Maven projects; build.gradle for Gradle
+  manifest_path: pom.xml            # pom.xml for Maven; build.gradle or build.gradle.kts for Gradle
 
   # Java source root for impact analysis (relative to repo_root)
   source_root: src/main/java

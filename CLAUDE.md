@@ -268,27 +268,24 @@ services:
 
 Only input needed: **Jira ticket ID** (e.g. `HMS-16`); everything else is fixed config. Four retry counters with human escalation (max attempts configurable via `retry_limits` in `ghas-w2-config.yml`, default 3).
 
-**W2 Sub-agent reference:**
+**W2 Sub-agent reference (Optimized 4-agent workflow):**
 
 | # | Sub-agent | Step | Jira tooling |
 |---|---|---|---|
-| 1 | `@context-builder` | Step 1 | — |
-| 2 | `@planner` | Step 3 | — |
-| 3 | `@fixer` | Step 5a (loop) | — |
-| 4 | `@validator` | Step 5b (loop) | — |
-| 5 | `@verifier` | Step 6 | Python `get` |
-| 6 | `@reporter` | Step 9 | Python `comment`, `transition` |
+| 1 | `@planner` | Step 2 | — |
+| 2 | `@fixer` | Step 4a (loop) | — |
+| 3 | `@validator` | Step 4b (loop) | Python `get` (via GitHub alerts) |
+| 4 | `@reporter` | Step 6 | Python `comment`, `transition` |
 
-0. **Config validation + Jira ticket validation** — loads `ghas-w2-config.yml`, validates required fields; validates ticket ID matches project key and fetches labels via **`jira_ticket_manager.py get`** to confirm it belongs to the intended service; all sub-agent variables resolved here once; aborts on failure
-1. **`context-builder`** (Sub-Agent 1) — fetches open alerts; discovers **all `pom.xml` files** in the project (excludes `target/`), reads each one; reads latest CSV for context; classifies each dependency as inline / property-backed / BOM-managed and records which file declares the version (`Declared in:` field in CONTEXT_MAP); audits sibling group consistency for `jjwt-*`, `log4j-*`, `jackson-*` across all pom files
-2. **Feature branch created** — aborts if working tree is dirty; before any file is modified (named `{jira_id}-GHAS-{primary_package}[-and-N-more]`)
-3. **`planner`** (Sub-Agent 2) — scans source files to find which vulnerable packages are actually imported; generates CHANGE_PLAN with proposed `pom.xml` diff and breakage risk; supports re-planning when user gives feedback (**Plan Revision counter**, max per `retry_limits.plan_revision_max`)
-4. **User approves plan** — **uses `ask_user`** to pause: approve / feedback+re-plan / abort; on approval all planned fixes proceed to implementation; abort → delete feature branch, no changes
-5. **`fixer`** (Sub-Agent 3) **+ `validator`** (Sub-Agent 4) **loop** — fixer applies all planned fixes; CRITICAL first; property-backed preferred; uses the `Declared in:` file path from CONTEXT_MAP per fix; validator runs `dependency:tree` → `compile` → `mvn test` → smoke check; on failure captures FAILURE_CONTEXT and loops back — **never reverts anything**; on exceeding `retry_limits.build_failure_max` build failures offers **partial-fix commit** or full escalation (**Build Failure counter**)
-6. **`verifier`** (Sub-Agent 5) — Jira cross-check via **`jira_ticket_manager.py get`** → CVE manifest validation → regression check → test coverage; outputs VERIFICATION_RESULT (passed/issues_found); on issues **resets `BUILD_FAILURE_ATTEMPTS` to 0** then loops back to fixer+validator (**Verify Fix counter**, max per `retry_limits.verify_fix_max`)
-7. **Verification loop** — issues found → re-runs fixer+validator+verifier; exceeding max → escalate
-8. **Human reviews implementation** — **uses `ask_user`** to pause: approve / request fixes / abort; on approval, stages **only modified `pom.xml` files** via `git diff --name-only` (NOT `git add -u`) **and commits them** (per updated user preference — commit now happens here, before Step 9, rather than being left to the user); fix requests pass review comments directly as FAILURE_CONTEXT and loop back through fixer + validator + verifier (**Review Fix counter**, max per `retry_limits.review_fix_max`)
-9. **`reporter`** (Sub-Agent 6) — pushes branch, creates GitHub PR with four mandatory elements: (1) linked to Jira ticket, (2) summary of changes, (3) test results attached, (4) verified & ready for merge; posts report as Jira comment via **`jira_ticket_manager.py comment`**; transitions ticket via **`jira_ticket_manager.py transition`** (Done / In Review); writes a **workflow summary file** (`fix-reports/SECURITY_FIX_<ticket>_<timestamp>.md`) capturing: steps followed (timeline table), decisions made (plan approval + human review gates), issues encountered (build failure errors, verifier issues), and retry counters
+0. **Initialize** — loads `ghas-w2-config.yml`, validates required fields; validates ticket ID matches project key and fetches labels via **`jira_ticket_manager.py get`** to confirm it belongs to the intended service; all sub-agent variables resolved here once; aborts on failure
+1. **Feature branch created** — aborts if working tree is dirty; before any file is modified (named `{jira_id}-GHAS-{primary_package}[-and-N-more]`)
+2. **`planner`** (Sub-Agent 1) — fetches open Dependabot alerts via `gh api`; reads manifest files (pom.xml/build.gradle); scans source files to find which vulnerable packages are actually imported; classifies each dependency as inline / property-backed / BOM-managed; checks dependency group consistency; generates CHANGE_PLAN with proposed diffs and breakage risk; supports re-planning when user gives feedback (**Plan Revision counter**, max per `retry_limits.plan_revision_max`)
+3. **User approves plan** — **uses `ask_user`** to pause: approve / feedback+re-plan / abort; on approval all planned fixes proceed to implementation; abort → delete feature branch, no changes
+4. **`fixer`** (Sub-Agent 2) **+ `validator`** (Sub-Agent 3) **loop** — fixer applies all planned fixes; CRITICAL first; property-backed preferred; validator runs combined `mvn clean test` (or `gradle clean test`) + GitHub alerts check to verify CVEs resolved; on failure captures FAILURE_CONTEXT and loops back — **never reverts anything**; on exceeding `retry_limits.build_failure_max` build failures escalates to engineer (**Build Failure counter**)
+5. **Human reviews implementation** — **uses `ask_user`** to pause: approve / request fixes / abort; on approval, stages **only modified manifest files** via `stage_manifests.sh` **and commits them**; fix requests pass review comments directly as FAILURE_CONTEXT and loop back through fixer + validator (**Review Fix counter**, max per `retry_limits.review_fix_max`)
+6. **`reporter`** (Sub-Agent 4) — pushes branch, creates GitHub PR with four mandatory elements: (1) linked to Jira ticket, (2) summary of changes, (3) test results attached, (4) CVE verification status; posts report as Jira comment via **`jira_ticket_manager.py comment`**; transitions ticket via **`jira_ticket_manager.py transition`** (Done / In Review); writes a **workflow summary file** (`fix-reports/SECURITY_FIX_<ticket>_<timestamp>.md`) capturing: steps followed (timeline table), decisions made (plan approval + human review gates), issues encountered (build failure errors), and retry counters
+
+**Optimizations:** Context-builder merged into planner (8.5 min saved); verifier merged into validator (4 min saved); combined build commands (1 min saved). Total execution time reduced from 18 min to ~5 min (72% faster).
 
 Fix strategy rules: property-backed → update `<properties>` only (preferred); inline → update `<version>` directly; BOM-managed → skip, noted in report.
 

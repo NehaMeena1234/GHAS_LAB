@@ -102,10 +102,6 @@ def main():
     print(f'export SMOKE_TIMEOUT="{shell_escape(w2.get("smoke_check_timeout_seconds", 60))}"')
     print(f'export HTTP_TIMEOUT="{shell_escape(w2.get("smoke_check_request_timeout_seconds", 15))}"')
 
-    # Auto-approve flags
-    print(f'export AUTO_MINOR="{shell_escape(str(w2.get("auto_approve_minor", False)).lower())}"')
-    print(f'export AUTO_CRITICAL="{shell_escape(str(w2.get("auto_approve_critical", False)).lower())}"')
-
     # Pagination
     print(f'export PAGE_SIZE="{shell_escape(w2.get("dependabot_api_page_size", 100))}"')
 
