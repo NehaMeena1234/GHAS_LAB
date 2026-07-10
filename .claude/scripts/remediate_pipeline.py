@@ -12,10 +12,14 @@ Returns JSON to stdout for orchestrator consumption.
 
 import argparse
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
+
+# Import config loader from same directory
+sys.path.insert(0, str(Path(__file__).parent))
+from config_loader import load_config
+
 
 def run_command(cmd, cwd=None, check=True):
     """Run shell command and return output"""
@@ -32,38 +36,66 @@ def run_command(cmd, cwd=None, check=True):
         sys.exit(result.returncode)
     return result
 
+
 def cmd_env(args):
     """Step 0: Validate environment and resolve config"""
-    config_path = Path(args.config)
-    if not config_path.exists():
-        print(f"ERROR: Config file not found: {config_path}", file=sys.stderr)
+    try:
+        config = load_config(args.config)
+    except Exception as e:
+        print(f"ERROR: Failed to load config: {e}", file=sys.stderr)
         sys.exit(1)
 
     # Validate config using existing script
-    repo_root = Path.cwd()
-    validate_script = repo_root / ".claude/scripts/validate_config.py"
+    if config.config_validator.exists():
+        result = run_command(f"python {config.config_validator} {args.config}")
+        if result.returncode != 0:
+            print("ERROR: Config validation failed", file=sys.stderr)
+            sys.exit(1)
 
-    result = run_command(f"python {validate_script} {config_path}")
+    # Fetch Jira ticket details
+    if config.jira_script.exists():
+        result = run_command(f"python {config.jira_script} get --ticket {args.jira_ticket}")
+        if result.returncode != 0:
+            print(f"ERROR: Failed to fetch Jira ticket {args.jira_ticket}", file=sys.stderr)
+            sys.exit(1)
 
-    # TODO: Load and parse config YAML
-    # TODO: Fetch Jira ticket details
-    # TODO: Resolve all ~40 variables
+        ticket_data = json.loads(result.stdout)
+    else:
+        ticket_data = {"key": args.jira_ticket, "status": "unknown"}
 
-    # For now, return minimal set
+    # Return resolved config
     output = {
         "status": "success",
-        "repo_root": str(repo_root),
-        "config_path": str(config_path),
+        "repo_root": str(config.repo_root),
+        "repo_owner": config.repo_owner,
+        "repo_name": config.repo_name,
+        "service_name": config.service_name,
+        "build_tool": config.build_tool,
+        "manifest_path": str(config.manifest_path),
+        "source_root": str(config.source_root),
+        "base_branch": config.base_branch,
         "jira_ticket": args.jira_ticket,
+        "jira_status": ticket_data.get("status", "unknown"),
+        "jira_project": config.jira_project,
+        "retry_limits": {
+            "plan_revision_max": config.plan_revision_max,
+            "build_failure_max": config.build_failure_max,
+            "verify_fix_max": config.verify_fix_max,
+            "review_fix_max": config.review_fix_max
+        },
         "message": "Environment validated successfully"
     }
 
     print(json.dumps(output, indent=2))
 
+
 def cmd_branch(args):
     """Step 2: Create feature branch"""
-    config_path = Path(args.config)
-    jira_ticket = args.jira_ticket
+    try:
+        config = load_config(args.config)
+    except Exception as e:
+        print(f"ERROR: Failed to load config: {e}", file=sys.stderr)
+        sys.exit(1)
 
     # Check working tree is clean
     status = run_command("git status --porcelain")
@@ -74,9 +106,8 @@ def cmd_branch(args):
     # Get current branch
     current_branch = run_command("git branch --show-current").stdout.strip()
 
-    # TODO: Parse config to get primary package name
-    # For now, use generic name
-    branch_name = f"{jira_ticket}-GHAS-dependency-upgrades"
+    # Generate branch name (use generic for stub, planner will provide primary_package)
+    branch_name = config.get_branch_name(args.jira_ticket, "dependency-upgrades")
 
     # Create or checkout branch
     result = run_command(f"git checkout -b {branch_name} 2>&1 || git checkout {branch_name}", check=False)
@@ -84,33 +115,41 @@ def cmd_branch(args):
     output = {
         "status": "success",
         "branch_name": branch_name,
-        "base_branch": current_branch if "Already on" not in result.stdout else "main",
+        "base_branch": config.base_branch,
+        "current_branch": current_branch,
         "message": f"Feature branch created: {branch_name}"
     }
 
     print(json.dumps(output, indent=2))
 
+
 def cmd_stage(args):
     """Step 8: Stage modified manifest files"""
-    config_path = Path(args.config)
+    try:
+        config = load_config(args.config)
+    except Exception as e:
+        print(f"ERROR: Failed to load config: {e}", file=sys.stderr)
+        sys.exit(1)
 
-    # TODO: Parse config to get manifest_path
-    # For now, assume pom.xml
-    manifest_file = "pom.xml"
+    # Get manifest path from config
+    manifest_file = config.manifest_path.name
 
     # Stage the manifest file
     result = run_command(f"git add {manifest_file}")
 
     # Get staged files
     staged = run_command("git diff --cached --name-only").stdout.strip().split('\n')
+    staged = [f for f in staged if f]  # Filter empty strings
 
     output = {
         "status": "success",
         "staged_files": staged,
+        "manifest": manifest_file,
         "message": f"Staged {len(staged)} file(s) for commit"
     }
 
     print(json.dumps(output, indent=2))
+
 
 def main():
     parser = argparse.ArgumentParser(description="Workflow 2 pipeline operations")
@@ -139,5 +178,7 @@ def main():
     elif args.command == "stage":
         cmd_stage(args)
 
+
 if __name__ == "__main__":
     main()
+
