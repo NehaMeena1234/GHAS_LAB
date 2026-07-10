@@ -6,4 +6,8 @@ target
 *.csv
 *.docx
 *.pdf
-*.pngfix-reports/
+*.png
+*.log
+build-*.log
+fix-reports/
+gh-alerts-full.json

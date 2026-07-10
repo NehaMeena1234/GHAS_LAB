@@ -268,24 +268,31 @@ services:
 
 Only input needed: **Jira ticket ID** (e.g. `HMS-16`); everything else is fixed config. Four retry counters with human escalation (max attempts configurable via `retry_limits` in `ghas-w2-config.yml`, default 3).
 
-**W2 Sub-agent reference (Optimized 4-agent workflow):**
+**W2 Sub-agent reference (Refactored 6-agent workflow - Pure Python):**
 
-| # | Sub-agent | Step | Jira tooling |
-|---|---|---|---|
-| 1 | `@planner` | Step 2 | — |
-| 2 | `@fixer` | Step 4a (loop) | — |
-| 3 | `@validator` | Step 4b (loop) | Python `get` (via GitHub alerts) |
-| 4 | `@reporter` | Step 6 | Python `comment`, `transition` |
+| # | Sub-agent | Type | Step | Python Helper |
+|---|---|---|---|---|
+| 1 | `@remediate-context-builder` | Mostly det. | 1 | `remediate_context.py` |
+| 2 | `@remediate-fix-planner` | Model reasoning | 3 | `remediate_import_scan.py` |
+| 3 | `@remediate-manifest-patcher` | Model reasoning | 5a (loop) | `remediate_manifest_patch.py` |
+| 4 | `@remediate-build-runner` | Mostly det. | 5b (loop) | `remediate_build.py` |
+| 5 | `@remediate-requirements-checker` | Mostly det. | 6 (loop) | `remediate_verify.py` |
+| 6 | `@remediate-pr-reporter` | Mostly det. | 9 | `remediate_report.py` |
 
-0. **Initialize** — loads `ghas-w2-config.yml`, validates required fields; validates ticket ID matches project key and fetches labels via **`jira_ticket_manager.py get`** to confirm it belongs to the intended service; all sub-agent variables resolved here once; aborts on failure
-1. **Feature branch created** — aborts if working tree is dirty; before any file is modified (named `{jira_id}-GHAS-{primary_package}[-and-N-more]`)
-2. **`planner`** (Sub-Agent 1) — fetches open Dependabot alerts via `gh api`; reads manifest files (pom.xml/build.gradle); scans source files to find which vulnerable packages are actually imported; classifies each dependency as inline / property-backed / BOM-managed; checks dependency group consistency; generates CHANGE_PLAN with proposed diffs and breakage risk; supports re-planning when user gives feedback (**Plan Revision counter**, max per `retry_limits.plan_revision_max`)
-3. **User approves plan** — **uses `ask_user`** to pause: approve / feedback+re-plan / abort; on approval all planned fixes proceed to implementation; abort → delete feature branch, no changes
-4. **`fixer`** (Sub-Agent 2) **+ `validator`** (Sub-Agent 3) **loop** — fixer applies all planned fixes; CRITICAL first; property-backed preferred; validator runs combined `mvn clean test` (or `gradle clean test`) + GitHub alerts check to verify CVEs resolved; on failure captures FAILURE_CONTEXT and loops back — **never reverts anything**; on exceeding `retry_limits.build_failure_max` build failures escalates to engineer (**Build Failure counter**)
-5. **Human reviews implementation** — **uses `ask_user`** to pause: approve / request fixes / abort; on approval, stages **only modified manifest files** via `stage_manifests.sh` **and commits them**; fix requests pass review comments directly as FAILURE_CONTEXT and loop back through fixer + validator (**Review Fix counter**, max per `retry_limits.review_fix_max`)
-6. **`reporter`** (Sub-Agent 4) — pushes branch, creates GitHub PR with four mandatory elements: (1) linked to Jira ticket, (2) summary of changes, (3) test results attached, (4) CVE verification status; posts report as Jira comment via **`jira_ticket_manager.py comment`**; transitions ticket via **`jira_ticket_manager.py transition`** (Done / In Review); writes a **workflow summary file** (`fix-reports/SECURITY_FIX_<ticket>_<timestamp>.md`) capturing: steps followed (timeline table), decisions made (plan approval + human review gates), issues encountered (build failure errors), and retry counters
+**Note:** The Python helper scripts (remediate_*.py) are referenced in agent definitions but not yet implemented. Workflow currently runs via manual execution.
 
-**Optimizations:** Context-builder merged into planner (8.5 min saved); verifier merged into validator (4 min saved); combined build commands (1 min saved). Total execution time reduced from 18 min to ~5 min (72% faster).
+0. **Initialize** (`remediate_pipeline.py env`) — loads `ghas-w2-config.yml`, validates required fields; validates ticket ID matches project key and fetches labels via **`jira_ticket_manager.py get`**; resolves ~40 config variables; aborts on failure
+1. **Context Builder** — fetches latest vulnerability CSV; discovers manifest files (pom.xml/build.gradle); classifies dependencies (inline/property-backed/BOM-managed); audits dependency groups
+2. **Branch Creation** (`remediate_pipeline.py branch`) — checks working tree is clean; creates feature branch `{jira_id}-GHAS-{primary_package}[-and-N-more]`; auto-deduplicates
+3. **Fix Planner** — analyzes dependencies; scans source for imports via `remediate_import_scan.py`; researches safe versions; assesses breakage risk; generates plan (**Plan Revision counter**, max 3)
+4. **Human Gate 1: Plan Approval** — **uses `ask_user`**: approve / feedback → re-plan / abort → delete branch
+5a. **Manifest Patcher** — applies approved fixes via `remediate_manifest_patch.py`; deterministic edits; **all retry loops re-enter here**
+5b. **Build Runner** — dep-tree + build/test + smoke via `remediate_build.py`; on failure → re-enter 5a (**Build Failure counter**, max 3)
+6. **Requirements Checker** — CVE/version/coverage checks via `remediate_verify.py`; on issues → re-enter 5a (**Verify Fix counter**, max 3)
+8. **Human Gate 2: Review** (`remediate_pipeline.py stage`) — **uses `ask_user`**: approve → stage / abort / fix → re-patch (**Review Fix counter**, max 3)
+9. **PR Reporter** — PR/Jira/git I/O via `remediate_report.py`; creates GitHub PR; posts Jira comment via **`jira_ticket_manager.py comment`**; transitions via **`transition`**; writes workflow summary (`fix-reports/SECURITY_FIX_<ticket>_<timestamp>.md`)
+
+**Refactor Benefits:** Cross-platform (Python only, no PowerShell); deterministic mechanics (Python scripts vs model shell); clear separation (2 det., 4 mostly det., 2 model reasoning, 2 human gates).
 
 Fix strategy rules: property-backed → update `<properties>` only (preferred); inline → update `<version>` directly; BOM-managed → skip, noted in report.
 
