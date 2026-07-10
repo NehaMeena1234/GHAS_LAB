@@ -11,3 +11,4 @@ target
 build-*.log
 fix-reports/
 gh-alerts-full.json
+__pycache__/
