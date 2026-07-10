@@ -1,0 +1,8 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python .github/scripts/jira_ticket_manager.py *)",
+      "Bash(python .claude/scripts/jira_ticket_manager.py *)"
+    ]
+  }
+}

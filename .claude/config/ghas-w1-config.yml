@@ -1,0 +1,168 @@
+# ==============================================================
+# GHAS Workflow 1 Configuration — Alert Ingestion
+# ==============================================================
+# Drives Workflow 1 (Alert Ingestion) only.
+# Workflow 2 settings are in ghas-w2-config.yml.
+#
+# HOW TO USE
+#   1. Fill in every [REQUIRED] field for your environment.
+#   2. Adjust optional fields to match your Jira board.
+#   3. Run Workflow 1 — the orchestrator validates this
+#      file at startup and fails fast on missing/invalid values.
+#
+# PORTABILITY
+#   This file is the only place you need to change to run
+#   Workflow 1 in a different project or environment.
+# ==============================================================
+
+workflow_type: w1
+
+
+# --------------------------------------------------------------
+# ENVIRONMENT — identifies your project and local machine
+# --------------------------------------------------------------
+environment:
+  repo_owner: NehaMeena1234               # [REQUIRED] GitHub owner (org or user). Applied to every repo in fetch_alerts.sh.
+  repo_name:  GHAS_LAB # [REQUIRED] GitHub repository name (the service to resolve)
+  service_name: GHAS_LAB # [REQUIRED] Display name used in Jira tickets/reports; matches CSV `service` and the Jira label
+  repo_root: C:\Users\NehaMeena\IdeaProjects\DummyP\security-vulnerability-fix-agent  # [REQUIRED] Absolute path to repo root on this machine
+
+
+# --------------------------------------------------------------
+# TOOLS — CLI tool locations
+# Override if a tool is not on PATH or lives in a non-standard place.
+# Use just the binary name (e.g. "gh") if it is on PATH.
+#
+# CROSS-PLATFORM NOTE:
+#   detect_env.sh auto-detects PLATFORM and PYTHON_CMD at runtime,
+#   so in most cases you do not need to change these values.
+# --------------------------------------------------------------
+tools:
+  # Shell interpreter for running .sh scripts.
+  #   macOS / Linux : "bash"  ← default, bash is on PATH
+  #   Windows       : full path to Git Bash, e.g.
+  #                   "C:\\Program Files\\Git\\bin\\bash.exe"
+  #   The alert-ingestion-orchestrator reads this value only on Windows
+  #   (when not already running inside Git Bash).
+  git_bash: "bash"
+
+  gh: gh                            # GitHub CLI binary
+  jq: jq                            # jq binary (brew install jq / apt install jq)
+
+  # Python interpreter.
+  #   macOS / Linux : "python3"  ← default
+  #   Windows       : "python"   (Git for Windows ships Python as "python")
+  #   detect_env.sh overrides this automatically based on OS at runtime.
+  python: python3
+
+
+# --------------------------------------------------------------
+# JIRA — project and ticket settings for alert ingestion
+# --------------------------------------------------------------
+jira:
+  site_url: https://nehameena13722.atlassian.net  # [REQUIRED] Atlassian site base URL (no trailing slash). Board: /jira/software/c/projects/CONNECT/boards/10259. NOTE: the REST API base is taken from JIRA_BASE_URL in .env — set it to this same base URL.
+  project_key: SCRUM             # [REQUIRED] Jira project key
+
+  # Labels added to every new ticket.
+  # The service_name is ALWAYS appended automatically as an extra label.
+  labels: [Connect, GHAS, PortalSecurity]
+
+  assignee: null                    # Jira accountId string, or null for unassigned
+  parent_jira: null                 # Parent epic key (e.g. CONNECT-1035), or null. When set: (1) attached as parent on new tickets, (2) added to duplicate-search JQL. Null = search all epics.
+  search_labels: Connect, GHAS               # Labels that must ALL appear on a ticket to match duplicate search. Null = defaults to jira.labels.
+  # Story points is a Jira CUSTOM field whose ID differs per instance (e.g. customfield_10016).
+  # Leave story_points null unless you also set story_points_field to the real field ID for
+  # the CONNECT board — otherwise ticket creation fails with a 400 (unknown field 'story_points').
+  story_points: null            # DISABLED: CONNECT Bug create screen has no Story Points field (400 if set). Set a real story_points_field ID below to re-enable.
+  # story_points_field: customfield_10016   # CONNECT board's Story Points field ID
+  team: TEAM_NAME                       # Human-readable team name (informational only).
+  # Atlassian "Team" field (customfield_15003, schema type "team") — sent on every new ticket.
+  # team_id must be the team's UUID (NOT the name). Find it on any existing ticket's Team field.
+  # Set BOTH to enable; leave team_id null to skip setting the Team field.
+  team_field: #  Team field ID
+  team_id:    # UUID for "MCKB2B Wizard"
+
+  application:                   # Application custom field (customfield_10400) - ID for "Connect Portal"
+  priority: High                    # Ticket priority — set by business, not mapped per severity
+  issue_type: Task                  # Jira issue type (Bug / Task / Story / Security Finding)
+
+  # Template for the ticket summary (title) line.
+  # Placeholders: {service_name}  {severity_summary}  (e.g. "Critical-2, High-5, Medium-3, Low-1")
+  ticket_summary_template: "Address GHAS vulnerabilities for {service_name} [{severity_summary}]"
+
+  # Columns shown in the Dependabot alert table inside the ticket description.
+  # Available columns: ghsa_id, cve_id, title, severity, created, due, ageDays, nonCompliant, url
+  ticket_table_columns: [ghsa_id, cve_id, title, nonCompliant]
+
+  # Status-aware duplicate detection.
+  # A duplicate is detected when an existing ticket has the SAME parent (parent_jira)
+  # + the SAME search_labels + an active status below + a TITLE that refers to the same
+  # service (matched by full repo name or its distinctive slug). A NEW ticket is created
+  # only when no such active duplicate exists.
+  skip_statuses_for_duplicate_check:
+    - To Do
+    - Funnel
+    - Analysis
+    - In Dev
+    - In Progress
+    - Blocked
+    - On Hold
+
+  # OPTIONAL — extra title phrases that identify a repo, for cases where the Jira title
+  # uses a name the automatic slug match can't derive from the repo name.
+  # Keyed by the exact GitHub repo name; values are phrases to look for in the title.
+  # service_title_aliases:
+  #   b2b-connect-portal-sso-auth: ["Portal Auth Lib", "SSO Auth"]
+
+
+# --------------------------------------------------------------
+# SCRIPTS — utility script paths (relative to repo_root)
+# --------------------------------------------------------------
+scripts:
+  fetch_alerts: .github/scripts/fetch_alerts.sh
+  jira_ticket_manager: .github/scripts/jira_ticket_manager.py
+  config_validator: .github/scripts/validate_config.py
+
+
+# --------------------------------------------------------------
+# CSV — alert export file settings
+# --------------------------------------------------------------
+csv:
+  output_dir: "."                   # Directory for CSV output, relative to repo_root ("." = repo root)
+  filename_pattern: "github_alerts_{service}_{timestamp}.csv"
+  glob_pattern: "github_alerts_*.csv"
+  # Column header written to new CSV files (must match fetch_alerts.sh output)
+  header: "service,type,ghsa_id,cve_id,title,severity,created,due,url,Application,nonCompliant,ageDays"
+
+
+# --------------------------------------------------------------
+# SERVICES — GitHub repositories to scan in Workflow 1
+# --------------------------------------------------------------
+# SCRIPT-DRIVEN MODE (current): the repository list is maintained
+# inside .github/scripts/fetch_alerts.sh (the REPOS loop). The
+# fetcher runs that script once for all repos under
+# environment.repo_owner. Leave `services:` commented in this mode.
+#
+# To switch to CONFIG-DRIVEN mode instead, uncomment `services:`
+# and list one entry per repo; each `name` becomes the Jira label
+# and CSV `service` value.
+#services:
+#  - name: b2b-connect-portal-useradmin-service
+#    github_repo: b2b-connect-portal-useradmin-service
+
+
+# --------------------------------------------------------------
+# VALIDATION — fields checked at startup before any agent runs
+# --------------------------------------------------------------
+validation:
+  required_fields:
+#    - environment.repo_owner
+#    - environment.repo_name
+#    - environment.service_name
+#    - environment.repo_root
+    - jira.site_url
+    - jira.project_key
+#    - jira.parent_jira        # Commented out since parent_jira is null
+#  required_paths:
+#    - environment.repo_root
+

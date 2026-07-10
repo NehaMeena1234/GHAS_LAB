@@ -7,3 +7,8 @@ target
 *.docx
 *.pdf
 *.png
+*.log
+build-*.log
+fix-reports/
+gh-alerts-full.json
+__pycache__/

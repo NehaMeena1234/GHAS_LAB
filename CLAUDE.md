@@ -40,7 +40,7 @@ mvn clean compile
 
 All non-auth endpoints require `Authorization: Bearer <token>`. Get a token via `POST /api/v1/auth/login`.
 
-> **Note:** `spring-boot-starter-actuator` is **not** declared in `pom.xml` — the `/actuator/health` URL above returns 404. The `w2-validator` smoke check falls back to the Swagger UI (HTTP 200) as a workaround.
+> **Note:** `spring-boot-starter-actuator` is **not** declared in `pom.xml` — the `/actuator/health` URL above returns 404. The `validator` smoke check falls back to the Swagger UI (HTTP 200) as a workaround.
 
 ## Architecture
 
@@ -151,8 +151,8 @@ This is a GHAS/Dependabot demo project. The following dependencies are declared 
 Do not upgrade these without understanding the GHAS workflow impact.
 
 **Known caveats:**
-- `snakeyaml 1.30` overrides Spring Boot's BOM-managed safe version — `w2-validator` may need a `<dependencyManagement>` override if the fix doesn't take effect transitively.
-- `h2 1.4.200` is declared without `<scope>test</scope>`, placing it on the runtime classpath. Spring Boot may attempt to auto-configure an H2 datasource — watch for startup conflicts during `w2-validator`'s smoke check.
+- `snakeyaml 1.30` overrides Spring Boot's BOM-managed safe version — `validator` may need a `<dependencyManagement>` override if the fix doesn't take effect transitively.
+- `h2 1.4.200` is declared without `<scope>test</scope>`, placing it on the runtime classpath. Spring Boot may attempt to auto-configure an H2 datasource — watch for startup conflicts during `validator`'s smoke check.
 - `xstream 1.4.17` alone generates ~18 Dependabot alerts due to the large number of individually tracked CVEs.
 
 ## Tests
@@ -180,9 +180,9 @@ All tests are service-layer unit tests using Mockito (`@ExtendWith(MockitoExtens
 | Operation | Subcommand | Agents |
 |---|---|---|
 | Search tickets (JQL) | `jira_ticket_manager.py search --jql "..."` | w1-jira-manager, alert-ingestion-orchestrator |
-| Get issue details | `jira_ticket_manager.py get --ticket HMS-XX` | w2-verifier, vuln-resolver-orchestrator |
-| Apply transition | `jira_ticket_manager.py transition --ticket --name` | w2-reporter, alert-ingestion-orchestrator |
-| Post comment | `jira_ticket_manager.py comment --ticket --body-file` | w2-reporter |
+| Get issue details | `jira_ticket_manager.py get --ticket HMS-XX` | verifier, vuln-resolver-orchestrator |
+| Apply transition | `jira_ticket_manager.py transition --ticket --name` | reporter, alert-ingestion-orchestrator |
+| Post comment | `jira_ticket_manager.py comment --ticket --body-file` | reporter |
 | Create ticket | `jira_ticket_manager.py create --project --service --csv` | w1-jira-manager |
 | Update description | `jira_ticket_manager.py update-description --ticket --service --csv` | w1-jira-manager |
 
@@ -207,12 +207,12 @@ A two-workflow, multi-agent system lives in `.github/agents/` (mirrored in `.cla
     w1-sorter.md                      ← DEPRECATED: no longer invoked; service grouping done inline by orchestrator
     w1-jira-manager.md
     vuln-resolver-orchestrator.md
-    w2-context-builder.md
-    w2-planner.md                     ← change plan + proposed diff (replaces w2-rca)
-    w2-fixer.md
-    w2-validator.md
-    w2-verifier.md                    ← comprehensive verification before PR creation (runs before human review)
-    w2-reporter.md
+    context-builder.md
+    planner.md                        ← change plan + proposed diff
+    fixer.md
+    validator.md
+    verifier.md                       ← comprehensive verification before PR creation (runs before human review)
+    reporter.md
   scripts/                            ← scripts invoked by agents (mirrored from .github/scripts/)
     fetch_alerts.sh                   ← active: gh CLI → timestamped CSV (all alert types)
     jira_ticket_manager.py            ← Python script — handles ALL Jira operations
@@ -227,10 +227,9 @@ A two-workflow, multi-agent system lives in `.github/agents/` (mirrored in `.cla
 
 Steps run in order; any failure stops the workflow.
 
-1. **`w1-fetcher`** (Sub-Agent 1) — runs once **per service** in a multi-service loop; services are loaded from the root-level `services` array in `ghas-w1-config.yml` as `{ name, github_repo }` objects. Runs `fetch_alerts.sh` via Git Bash using `gh` CLI; fetches Dependabot, Code Scanning, and Secret Scanning alerts; writes a timestamped CSV per service. If `ALERT_COUNT=0` the fetcher emits that count and exits successfully — it does **not** stop — the orchestrator queues those services for ticket-closure in Step 2b.
-2. **Orchestrator derives `SERVICE_NAMES` inline** — after all fetchers complete, `$SERVICE_NAMES = $NONZERO_ALERT_SVCS -join ','`. **`@w1-sorter` is no longer invoked as a sub-agent.**
+1. **`w1-fetcher`** (Sub-Agent 1) — runs **once**; `fetch_alerts.sh` handles all services via its own internal hardcoded loop. Runs the script via Git Bash (`chmod +x` + single timestamped output path); fetches Dependabot, Code Scanning, and Secret Scanning alerts for all services; writes **one consolidated CSV**. If `ALERT_COUNT=0` the fetcher emits that count and exits successfully — no tickets are closed.
+2. **Orchestrator runs Step 1.5 inline** — parses the consolidated CSV to count alert rows per configured service; derives `$NONZERO_ALERT_SVCS` and `$ZERO_ALERT_SVCS`; sets `$SERVICE_NAMES = $NONZERO_ALERT_SVCS -join ','`. Zero-alert services are logged in the Final Output for visibility only — no tickets are created or closed for them. **`@w1-sorter` is no longer invoked as a sub-agent.**
 3. **`w1-jira-manager`** (Sub-Agent 2, active) — searches Jira via **`jira_ticket_manager.py search`** using a JQL query filtered by labels, service, status, and optionally `parent_jira`; if an active ticket exists (status in `skip_statuses`), compares CVEs and **updates its description in-place** via `update-description`; if no active ticket exists (or prior is Done/Testing/QA), creates a fresh consolidated ticket; updates CSV with Jira key + status
-4. **Step 2b (zero-alert closure)** — if any service returned `ALERT_COUNT=0`, orchestrator uses **`jira_ticket_manager.py search`** to find open tickets, then **`jira_ticket_manager.py transition --name Done`** to close them.
 
 **Multi-service config** — add one entry per service under the root-level `services` key (not under `environment`):
 ```yaml
@@ -242,7 +241,7 @@ services:
 ```
 `environment.service_name` is the single-service fallback used only when `services` is absent.
 
-> **Testing with multiple services in the same repo** — multiple service entries can share the same `github_repo`. Each gets its own fetcher run, CSV, and Jira ticket under a different service name. Alerts will be identical (same GitHub repo), but the full multi-service loop is exercised.
+> **Testing with multiple services in the same repo** — multiple service entries can share the same `github_repo`. Each gets its own Jira ticket under a different service name. Alerts will be identical (same GitHub repo), but the full per-service Jira management flow is exercised.
 
 **W1 Sub-agent reference:**
 
@@ -256,7 +255,7 @@ services:
 
 | Sub-agent | Variables passed by orchestrator |
 |---|---|
-| `@w1-fetcher` | `CONFIG_PATH`, `SERVICE_NAME` = `$svc.name`, `REPO_NAME` = `$svc.github_repo` (per-service — may differ from `environment.repo_name`), `REPO_ROOT`, `GIT_BASH`, `GH_CMD`, `PYTHON_CMD`, `FETCH_SCRIPT_UNIX`, `CSV_GLOB`, `REPO_OWNER` |
+| `@w1-fetcher` | `CONFIG_PATH`, `REPO_ROOT`, `GIT_BASH`, `GH_CMD`, `PYTHON_CMD`, `FETCH_SCRIPT_UNIX`, `REPO_ROOT_UNIX`, `CSV_GLOB`, `REPO_OWNER`, `REPO_NAME` |
 | `@w1-jira-manager` | `CONFIG_PATH`, `CSV_PATH`, `SERVICE_NAMES`, `SKIP_STATUSES`, `PYTHON_CMD`, `JIRA_SCRIPT`, `JIRA_PROJECT`, `BASE_LABEL`, `CSV_GLOB`, `PARENT_JIRA`, `SEARCH_LABELS` |
 
 **Jira ticket title format:** `Address GHAS vulnerabilities for <SERVICE_NAME> [Critical-<N>, High-<N>, Medium-<N>, Low-<N>]`
@@ -269,27 +268,34 @@ services:
 
 Only input needed: **Jira ticket ID** (e.g. `HMS-16`); everything else is fixed config. Four retry counters with human escalation (max attempts configurable via `retry_limits` in `ghas-w2-config.yml`, default 3).
 
-**W2 Sub-agent reference:**
+**W2 Sub-agent reference (Refactored 6-agent workflow - Pure Python):**
 
-| # | Sub-agent | Step | Jira tooling |
-|---|---|---|---|
-| 1 | `@w2-context-builder` | Step 1 | — |
-| 2 | `@w2-planner` | Step 3 | — |
-| 3 | `@w2-fixer` | Step 5a (loop) | — |
-| 4 | `@w2-validator` | Step 5b (loop) | — |
-| 5 | `@w2-verifier` | Step 6 | Python `get` |
-| 6 | `@w2-reporter` | Step 9 | Python `comment`, `transition` |
+| # | Sub-agent | Type | Step | Python Helper |
+|---|---|---|---|---|
+| 1 | `@remediate-context-builder` | Mostly det. | 1 | `remediate_context.py` |
+| 2 | `@remediate-fix-planner` | Model reasoning | 3 | `remediate_import_scan.py` |
+| 3 | `@remediate-manifest-patcher` | Model reasoning | 5a (loop) | `remediate_manifest_patch.py` |
+| 4 | `@remediate-build-runner` | Mostly det. | 5b (loop) | `remediate_build.py` |
+| 5 | `@remediate-requirements-checker` | Mostly det. | 6 (loop) | `remediate_verify.py` |
+| 6 | `@remediate-pr-reporter` | Mostly det. | 9 | `remediate_report.py` |
 
-0. **Config validation + Jira ticket validation** — loads `ghas-w2-config.yml`, validates required fields; validates ticket ID matches project key and fetches labels via **`jira_ticket_manager.py get`** to confirm it belongs to the intended service; all sub-agent variables resolved here once; aborts on failure
-1. **`w2-context-builder`** (Sub-Agent 1) — fetches open alerts; discovers **all `pom.xml` files** in the project (excludes `target/`), reads each one; reads latest CSV for context; classifies each dependency as inline / property-backed / BOM-managed and records which file declares the version (`Declared in:` field in CONTEXT_MAP); audits sibling group consistency for `jjwt-*`, `log4j-*`, `jackson-*` across all pom files
-2. **Feature branch created** — aborts if working tree is dirty; before any file is modified (named `{jira_id}-GHAS-{primary_package}[-and-N-more]`)
-3. **`w2-planner`** (Sub-Agent 2) — scans source files to find which vulnerable packages are actually imported; generates CHANGE_PLAN with proposed `pom.xml` diff and breakage risk; supports re-planning when user gives feedback (**Plan Revision counter**, max per `retry_limits.plan_revision_max`)
-4. **User approves plan** — checks `auto_approve_minor`/`auto_approve_critical` flags first (auto-skips manual review if triggered); otherwise **uses `ask_user`** to pause: approve / feedback+re-plan / abort; on approval all planned fixes proceed to implementation; abort → delete feature branch, no changes
-5. **`w2-fixer`** (Sub-Agent 3) **+ `w2-validator`** (Sub-Agent 4) **loop** — fixer applies all planned fixes; CRITICAL first; property-backed preferred; uses the `Declared in:` file path from CONTEXT_MAP per fix; validator runs `dependency:tree` → `compile` → `mvn test` → smoke check; on failure captures FAILURE_CONTEXT and loops back — **never reverts anything**; on exceeding `retry_limits.build_failure_max` build failures offers **partial-fix commit** or full escalation (**Build Failure counter**)
-6. **`w2-verifier`** (Sub-Agent 5) — Jira cross-check via **`jira_ticket_manager.py get`** → CVE manifest validation → regression check → test coverage; outputs VERIFICATION_RESULT (passed/issues_found); on issues **resets `BUILD_FAILURE_ATTEMPTS` to 0** then loops back to fixer+validator (**Verify Fix counter**, max per `retry_limits.verify_fix_max`)
-7. **Verification loop** — issues found → re-runs fixer+validator+verifier; exceeding max → escalate
-8. **Human reviews implementation** — **uses `ask_user`** to pause: approve / request fixes / abort; on approval, stages **only modified `pom.xml` files** via `git diff --name-only` (NOT `git add -u`) **and commits them** (per updated user preference — commit now happens here, before Step 9, rather than being left to the user); fix requests pass review comments directly as FAILURE_CONTEXT and loop back through fixer + validator + verifier (**Review Fix counter**, max per `retry_limits.review_fix_max`)
-9. **`w2-reporter`** (Sub-Agent 6) — pushes branch, creates GitHub PR with four mandatory elements: (1) linked to Jira ticket, (2) summary of changes, (3) test results attached, (4) verified & ready for merge; posts report as Jira comment via **`jira_ticket_manager.py comment`**; transitions ticket via **`jira_ticket_manager.py transition`** (Done / In Review); writes a **workflow summary file** (`fix-reports/SECURITY_FIX_<ticket>_<timestamp>.md`) capturing: steps followed (timeline table), decisions made (plan approval + human review gates), issues encountered (build failure errors, verifier issues), and retry counters
+**Note:** The Python helper scripts (remediate_*.py) are referenced in agent definitions but not yet implemented. Workflow currently runs via manual execution.
+
+0. **Initialize** (`remediate_pipeline.py env`) — loads `ghas-w2-config.yml`, validates required fields; validates ticket ID matches project key and fetches labels via **`jira_ticket_manager.py get`**; resolves ~40 config variables; aborts on failure
+1. **Context Builder** — fetches latest vulnerability CSV; discovers manifest files (pom.xml/build.gradle); classifies dependencies (inline/property-backed/BOM-managed); audits dependency groups
+2. **Branch Creation** (`remediate_pipeline.py branch`) — checks working tree is clean; creates feature branch `{jira_id}-GHAS-{primary_package}[-and-N-more]`; auto-deduplicates
+3. **Fix Planner** — analyzes dependencies; scans source for imports via `remediate_import_scan.py`; researches safe versions; assesses breakage risk; generates plan (**Plan Revision counter**, max 3)
+4. **Human Gate 1: Plan Approval** — **uses `ask_user`**: approve / feedback → re-plan / abort → delete branch
+5a. **Manifest Patcher** — applies approved fixes via `remediate_manifest_patch.py`; deterministic edits; **all retry loops re-enter here**
+5b. **Build Runner** — dep-tree + build/test + smoke via `remediate_build.py`; on failure → re-enter 5a (**Build Failure counter**, max 3)
+6. **Requirements Checker** — CVE/version/coverage checks via `remediate_verify.py`; on issues → re-enter 5a (**Verify Fix counter**, max 3)
+8. **Human Gate 2: Review** (`remediate_pipeline.py stage`) — **uses `ask_user`**: approve → stage / abort / fix → re-patch (**Review Fix counter**, max 3)
+9. **PR Reporter** — PR/Jira/git I/O via `remediate_report.py`; creates GitHub PR; posts Jira comment via **`jira_ticket_manager.py comment`**; transitions via **`transition`**; writes workflow summary (`fix-reports/SECURITY_FIX_<ticket>_<timestamp>.md`)
+10. **Cleanup** (`remediate_pipeline.py cleanup`) — restores original branch after workflow completion; ensures working directory returns to pre-workflow state
+
+**Directory Sync:** After workflow changes, run `python .claude/scripts/sync_to_github.py` to mirror `.claude/` updates to `.github/` (agents, scripts, config) for GitHub Copilot CLI compatibility.
+
+**Refactor Benefits:** Cross-platform (Python only, no PowerShell); deterministic mechanics (Python scripts vs model shell); clear separation (2 det., 4 mostly det., 2 model reasoning, 2 human gates); automatic branch restoration.
 
 Fix strategy rules: property-backed → update `<properties>` only (preferred); inline → update `<version>` directly; BOM-managed → skip, noted in report.
 
