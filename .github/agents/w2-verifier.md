@@ -1,6 +1,6 @@
 ---
-description: Workflow 2 / Sub-Agent 5 — Performs comprehensive verification of the implementation by cross-checking code against Jira requirements, validating all CVEs are addressed, confirming no regressions, and checking test coverage threshold. Uses jira_ticket_manager.py get for Jira cross-check — no MCP.
-model: claude-sonnet-4-6
+description: Workflow 2 / Sub-Agent 5 — Performs comprehensive verification of the implementation by cross-checking code against Jira requirements, validating all CVEs are addressed, confirming no regressions, and checking test coverage threshold. Reads dep-tree and test results from VALIDATION_RESULTS (produced by w2-validator) — never re-runs compile, test, or dependency:tree. Uses jira_ticket_manager.py get for Jira cross-check — no MCP.
+model: claude-haiku-4-5-20251001
 tools:
   - powershell
 ---
@@ -25,6 +25,7 @@ $REPO_ROOT     = "<REPO_ROOT>"
 $MANIFEST_PATH = "<MANIFEST_PATH>"
 $SOURCE_ROOT   = "<SOURCE_ROOT>"
 $MVN_CMD       = "<MVN_CMD>"
+$GRADLE_CMD    = "<GRADLE_CMD>"
 $GIT_BASH      = "<GIT_BASH>"
 $PYTHON_CMD    = "<PYTHON_CMD>"
 $JIRA_SCRIPT   = "<JIRA_SCRIPT>"
@@ -32,7 +33,7 @@ $CONFIG_PATH   = "<CONFIG_PATH>"
 $DEP_GROUPS    = "<DEP_GROUPS_JSON>" | ConvertFrom-Json
 $BUILD_TOOL    = "<BUILD_TOOL>"
 $JACOCO_XML    = Join-Path $REPO_ROOT (if ($BUILD_TOOL -eq 'gradle') { 'build\reports\jacoco\test\jacocoTestReport.xml' } else { 'target\site\jacoco\jacoco.xml' })
-Write-Host "Variables loaded: manifest=$MANIFEST_PATH"
+Write-Host "Variables loaded: manifest=$MANIFEST_PATH  build=$BUILD_TOOL"
 ```
 
 ---
@@ -65,41 +66,60 @@ If `get` exits non-zero → log `[WARN] Jira unreachable — skipping cross-chec
 
 ### 2. Validate All CVEs Are Addressed in Manifest
 
-Check **all** discovered pom.xml files, not just the root — fixes applied to child modules would otherwise be reported as false negatives.
+Check **all** discovered manifest files, not just the root — fixes applied to child modules would otherwise be reported as false negatives.
 
 ```powershell
-$pomFiles = Get-ChildItem $REPO_ROOT -Recurse -Filter "pom.xml" |
-    Where-Object { $_.FullName -notlike "*\target\*" } |
-    Select-Object -ExpandProperty FullName
-Write-Host "Checking $($pomFiles.Count) pom.xml file(s) for safe versions"
+if ($BUILD_TOOL -eq 'gradle') {
+    $manifestFiles = Get-ChildItem $REPO_ROOT -Recurse -Include "build.gradle","build.gradle.kts","gradle.properties","libs.versions.toml" |
+        Where-Object { $_.FullName -notlike "*\build\*" } |
+        Select-Object -ExpandProperty FullName
+    Write-Host "Checking $($manifestFiles.Count) Gradle manifest file(s) for safe versions"
+} else {
+    $manifestFiles = Get-ChildItem $REPO_ROOT -Recurse -Filter "pom.xml" |
+        Where-Object { $_.FullName -notlike "*\target\*" } |
+        Select-Object -ExpandProperty FullName
+    Write-Host "Checking $($manifestFiles.Count) pom.xml file(s) for safe versions"
+}
 
-$pomFiles | ForEach-Object {
+$manifestFiles | ForEach-Object {
     Write-Host "=== $_ ==="
-    Select-String -Path $_ -Pattern "log4j-core|log4j\.version" -Context 0,1
-    Select-String -Path $_ -Pattern "jackson\.version" -Context 0,1
+    Select-String -Path $_ -Pattern "log4j-core|log4j.*version" -Context 0,1
+    Select-String -Path $_ -Pattern "jackson.*version" -Context 0,1
 }
 ```
 
-Report each package: ✅ safe version confirmed (in at least one pom.xml) | ❌ old version still present in all checked files.
+Report each package: ✅ safe version confirmed (in at least one manifest file) | ❌ old version still present in all checked files.
 
 ---
 
 ### 3. Check for Regressions
 
+Read regression status directly from `VALIDATION_RESULTS` — do **not** re-run dependency:tree or compile (already executed by w2-validator).
+
 ```powershell
-Set-Location $REPO_ROOT
-& $MVN_CMD dependency:tree -q | Select-String -Pattern "ERROR|WARNING|WARN"
+$vrLines   = $VALIDATION_RESULTS -split "`n"
+$depTreeOK = $vrLines | Where-Object { $_ -match 'dependency tree\s*:\s*✅' }
+$buildOK   = $vrLines | Where-Object { $_ -match 'compile.*tests\s*:\s*✅' }
+
+Write-Host "Regression check (from VALIDATION_RESULTS):"
+Write-Host "  Dependency tree : $(if ($depTreeOK) { '✅ PASSED' } else { '❌ Not confirmed' })"
+Write-Host "  Compile + tests : $(if ($buildOK)   { '✅ PASSED' } else { '❌ Not confirmed' })"
 ```
 
-Also confirm `VALIDATION_RESULTS` shows compile and all tests passed.
+If either is not confirmed → include in ISSUES.
 
 ---
 
 ### 4. Validate Test Coverage
 
+Read test results from `VALIDATION_RESULTS` — do **not** re-run tests (already run by w2-validator).
+
 ```powershell
-Set-Location $REPO_ROOT
-& $MVN_CMD test | Select-String -Pattern "Tests run|BUILD|FAILURE|ERROR" | Select-Object -Last 20
+$testSummary = ($VALIDATION_RESULTS -split "`n") |
+    Where-Object { $_ -match 'Test summary|Tests run:|BUILD (SUCCESS|FAILURE)|FAILURE|ERROR' } |
+    Select-Object -Last 10
+Write-Host "Test summary (from w2-validator):"
+$testSummary | ForEach-Object { Write-Host "  $_" }
 ```
 
 ```powershell
@@ -116,7 +136,7 @@ if (Test-Path $JACOCO_XML) {
 ### 5. Confirm Acceptance Criteria
 
 - All CRITICAL and HIGH CVEs addressed OR noted as BOM-managed/skipped
-- No new `<dependency>` blocks without a `<version>` tag (unless BOM-managed)
+- No new unmanaged version strings: Maven → no new `<dependency>` without `<version>` tag; Gradle → no new inline hardcoded versions where property-backed alternatives exist
 - Sibling groups still consistent
 
 ```powershell
@@ -155,6 +175,7 @@ COVERAGE_SUMMARY:
 
 ## Rules
 - Never modify any file
+- Never re-run compile, test, or dependency:tree — read their outcomes from `VALIDATION_RESULTS` (Steps 3–4)
 - BOM-managed skips are informational — not failures
 - If `jira_ticket_manager.py get` exits non-zero → skip Check 1, continue with Checks 2–5
 - `VERIFICATION_RESULT = issues_found` if ANY check returns ❌
