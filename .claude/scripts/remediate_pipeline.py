@@ -151,6 +151,32 @@ def cmd_stage(args):
     print(json.dumps(output, indent=2))
 
 
+def cmd_cleanup(args):
+    """Step 10: Cleanup - restore original branch"""
+    try:
+        config = load_config(args.config)
+    except Exception as e:
+        print(f"ERROR: Failed to load config: {e}", file=sys.stderr)
+        sys.exit(1)
+
+    # Get current branch
+    current_branch = run_command("git branch --show-current").stdout.strip()
+
+    # Switch back to base branch or specified branch
+    target_branch = args.restore_to or config.base_branch
+
+    result = run_command(f"git checkout {target_branch}")
+
+    output = {
+        "status": "success",
+        "previous_branch": current_branch,
+        "restored_to": target_branch,
+        "message": f"Restored to branch: {target_branch}"
+    }
+
+    print(json.dumps(output, indent=2))
+
+
 def main():
     parser = argparse.ArgumentParser(description="Workflow 2 pipeline operations")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -169,6 +195,11 @@ def main():
     stage_parser = subparsers.add_parser("stage", help="Stage manifest files")
     stage_parser.add_argument("--config", required=True, help="Path to ghas-w2-config.yml")
 
+    # cleanup subcommand
+    cleanup_parser = subparsers.add_parser("cleanup", help="Restore original branch after workflow")
+    cleanup_parser.add_argument("--config", required=True, help="Path to ghas-w2-config.yml")
+    cleanup_parser.add_argument("--restore-to", help="Branch to restore to (default: base_branch from config)")
+
     args = parser.parse_args()
 
     if args.command == "env":
@@ -177,6 +208,8 @@ def main():
         cmd_branch(args)
     elif args.command == "stage":
         cmd_stage(args)
+    elif args.command == "cleanup":
+        cmd_cleanup(args)
 
 
 if __name__ == "__main__":

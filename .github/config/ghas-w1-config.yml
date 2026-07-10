@@ -22,10 +22,11 @@ workflow_type: w1
 # ENVIRONMENT — identifies your project and local machine
 # --------------------------------------------------------------
 environment:
-  repo_owner: NehaMeena1234   # [REQUIRED] GitHub owner (org or user). Applied to every repo in fetch_alerts.sh.
+  repo_owner: NehaMeena1234               # [REQUIRED] GitHub owner (org or user). Applied to every repo in fetch_alerts.sh.
   repo_name:  GHAS_LAB # [REQUIRED] GitHub repository name (the service to resolve)
   service_name: GHAS_LAB # [REQUIRED] Display name used in Jira tickets/reports; matches CSV `service` and the Jira label
   repo_root: C:\Users\NehaMeena\IdeaProjects\DummyP\security-vulnerability-fix-agent  # [REQUIRED] Absolute path to repo root on this machine
+
 
 # --------------------------------------------------------------
 # TOOLS — CLI tool locations
@@ -60,7 +61,7 @@ tools:
 # --------------------------------------------------------------
 jira:
   site_url: https://nehameena13722.atlassian.net  # [REQUIRED] Atlassian site base URL (no trailing slash). Board: /jira/software/c/projects/CONNECT/boards/10259. NOTE: the REST API base is taken from JIRA_BASE_URL in .env — set it to this same base URL.
-  project_key: SCRUM              # [REQUIRED] Jira project key
+  project_key: SCRUM             # [REQUIRED] Jira project key
 
   # Labels added to every new ticket.
   # The service_name is ALWAYS appended automatically as an extra label.

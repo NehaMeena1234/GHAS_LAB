@@ -291,8 +291,11 @@ Only input needed: **Jira ticket ID** (e.g. `HMS-16`); everything else is fixed 
 6. **Requirements Checker** — CVE/version/coverage checks via `remediate_verify.py`; on issues → re-enter 5a (**Verify Fix counter**, max 3)
 8. **Human Gate 2: Review** (`remediate_pipeline.py stage`) — **uses `ask_user`**: approve → stage / abort / fix → re-patch (**Review Fix counter**, max 3)
 9. **PR Reporter** — PR/Jira/git I/O via `remediate_report.py`; creates GitHub PR; posts Jira comment via **`jira_ticket_manager.py comment`**; transitions via **`transition`**; writes workflow summary (`fix-reports/SECURITY_FIX_<ticket>_<timestamp>.md`)
+10. **Cleanup** (`remediate_pipeline.py cleanup`) — restores original branch after workflow completion; ensures working directory returns to pre-workflow state
 
-**Refactor Benefits:** Cross-platform (Python only, no PowerShell); deterministic mechanics (Python scripts vs model shell); clear separation (2 det., 4 mostly det., 2 model reasoning, 2 human gates).
+**Directory Sync:** After workflow changes, run `python .claude/scripts/sync_to_github.py` to mirror `.claude/` updates to `.github/` (agents, scripts, config) for GitHub Copilot CLI compatibility.
+
+**Refactor Benefits:** Cross-platform (Python only, no PowerShell); deterministic mechanics (Python scripts vs model shell); clear separation (2 det., 4 mostly det., 2 model reasoning, 2 human gates); automatic branch restoration.
 
 Fix strategy rules: property-backed → update `<properties>` only (preferred); inline → update `<version>` directly; BOM-managed → skip, noted in report.
 
