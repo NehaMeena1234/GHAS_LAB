@@ -36,7 +36,18 @@ Four counters, max attempts loaded from `retry_limits` in `ghas-w2-config.yml` (
 
 - **Jira ticket ID** (e.g. `HMS-16`) — everything else comes from config.
 
-If not provided, search Jira: `project = "$JIRA_PROJECT" AND labels = "$BASE_LABEL" AND labels = "$SERVICE_NAME" AND statusCategory in ("$OPEN_STATUSES")`. Use the most recent result. If zero results → stop.
+**Before doing anything else**, use `ask_user` to prompt for the ticket ID:
+
+```
+ask_user(
+  question: "Enter the Jira ticket ID to resolve (e.g. HMS-16):",
+  allow_freeform: true
+)
+```
+
+Wait for the response. If the user provides no input or cancels → stop: "No ticket ID provided — workflow aborted."
+
+Do NOT auto-search Jira or proceed to Step 0 until a ticket ID is explicitly provided by the user.
 
 ---
 
@@ -45,9 +56,9 @@ If not provided, search Jira: `project = "$JIRA_PROJECT" AND labels = "$BASE_LAB
 ```powershell
 $REPO_ROOT   = (git rev-parse --show-toplevel 2>$null).Trim() -replace '/', '\'
 if (-not $REPO_ROOT) { $REPO_ROOT = (Get-Location).Path }
-$CONFIG_PATH = "$REPO_ROOT\.github\config\ghas-w2-config.yml"
+$CONFIG_PATH = "$REPO_ROOT\.claude\config\ghas-w2-config.yml"
 
-python "$REPO_ROOT\.github\scripts\validate_config.py" $CONFIG_PATH
+python "$REPO_ROOT\.claude\scripts\validate_config.py" $CONFIG_PATH
 if ($LASTEXITCODE -ne 0) { Write-Host "Aborting."; exit 1 }
 
 $cfgJson = python -c "import yaml,json,sys; print(json.dumps(yaml.safe_load(open(sys.argv[1]))))" $CONFIG_PATH
@@ -109,6 +120,11 @@ $PAGE_SIZE         = $cfg.workflow2.dependabot_api_page_size
 $BUILD_TOOL        = $cfg.workflow2.build_tool
 $TEST_CMD          = $cfg.workflow2.test_command
 $START_CMD_CFG     = $cfg.workflow2.start_command
+$GRADLE_CMD        = Join-Path $REPO_ROOT ($cfg.workflow2.gradle_path -replace '/', '\')
+# null start_command → auto-detect from build_tool
+if (-not $START_CMD_CFG) {
+    $START_CMD_CFG = if ($BUILD_TOOL -eq 'gradle') { 'bootRun' } else { 'spring-boot:run' }
+}
 $DEP_GROUPS_JSON   = ($cfg.dependency_groups | ConvertTo-Json -Compress -Depth 5)
 $MAX_PLAN_REVISION = if ($null -ne $cfg.retry_limits -and $null -ne $cfg.retry_limits.plan_revision_max) { [int]$cfg.retry_limits.plan_revision_max } else { 3 }
 $MAX_BUILD_FAILURE = if ($null -ne $cfg.retry_limits -and $null -ne $cfg.retry_limits.build_failure_max) { [int]$cfg.retry_limits.build_failure_max } else { 3 }
@@ -134,9 +150,9 @@ If this step fails → stop immediately.
 
 ---
 
-## Step 1 — @w2-context-builder
+## Step 1 — @w2-context-builder (`model: haiku`)
 
-Pass: `$REPO_OWNER`, `$REPO_NAME`, `$REPO_ROOT`, `$SERVICE_NAME`, `$GIT_BASH`, `$PYTHON_CMD`, `$GH_CMD`, `$MANIFEST_PATH`, `$SOURCE_ROOT`, `$CSV_GLOB_PATH`, `$BUILD_TOOL`, `$PAGE_SIZE`, `$AUTO_MINOR`, `$AUTO_CRITICAL`, `$CONFIG_PATH`, `JIRA_TICKET_ID`.
+Pass: `$REPO_OWNER`, `$REPO_NAME`, `$REPO_ROOT`, `$SERVICE_NAME`, `$GIT_BASH`, `$PYTHON_CMD`, `$GH_CMD`, `$MANIFEST_PATH`, `$SOURCE_ROOT`, `$CSV_GLOB_PATH`, `$BUILD_TOOL`, `$GRADLE_CMD`, `$PAGE_SIZE`, `$AUTO_MINOR`, `$AUTO_CRITICAL`, `$CONFIG_PATH`, `JIRA_TICKET_ID`.
 
 Capture: `FIX_CONTEXT` (sections A–E), `REPORT_CONTEXT_FILE` (path on disk), `CONTEXT_MAP_FILE` (debug path).
 
@@ -172,7 +188,7 @@ If branch already exists: try appending `-2`, `-3` etc. Store `FEATURE_BRANCH`.
 
 ---
 
-## Step 3 — @w2-planner (first call)
+## Step 3 — @w2-planner (`model: sonnet`) (first call)
 
 Pass: `$REPO_ROOT`, `$SOURCE_ROOT`, `$MANIFEST_PATH`, `FIX_CONTEXT`, `FEEDBACK = ""`.
 
@@ -244,13 +260,13 @@ ATTEMPT = 1
 
 **Loop:**
 
-### 5a — @w2-fixer
-Pass: `$REPO_ROOT`, `$MANIFEST_PATH`, `$MVN_CMD`, `$GIT_BASH`, `$PYTHON_CMD`, `$CONFIG_PATH`, `FIX_CONTEXT`, `APPROVED_FIXES`, `FAILURE_CONTEXT`, `ATTEMPT`.
+### 5a — @w2-fixer (`model: sonnet`)
+Pass: `$REPO_ROOT`, `$MANIFEST_PATH`, `$MVN_CMD`, `$GRADLE_CMD`, `$BUILD_TOOL`, `$GIT_BASH`, `$PYTHON_CMD`, `$CONFIG_PATH`, `FIX_CONTEXT`, `APPROVED_FIXES`, `FAILURE_CONTEXT`, `ATTEMPT`.
 
 Capture: `FIXES_APPLIED`, `FIXES_SKIPPED`.
 
-### 5b — @w2-validator
-Pass: `$REPO_ROOT`, `$MANIFEST_PATH`, `$MVN_CMD`, `$GIT_BASH`, `$BUILD_TOOL`, `$TEST_CMD`, `$START_CMD_CFG`, `$SERVICE_NAME`, `$SMOKE_URL`, `$SMOKE_TIMEOUT`, `$HTTP_TIMEOUT`, `FIXES_APPLIED`.
+### 5b — @w2-validator (`model: haiku`)
+Pass: `$REPO_ROOT`, `$MANIFEST_PATH`, `$MVN_CMD`, `$GRADLE_CMD`, `$GIT_BASH`, `$BUILD_TOOL`, `$TEST_CMD`, `$START_CMD_CFG`, `$SERVICE_NAME`, `$SMOKE_URL`, `$SMOKE_TIMEOUT`, `$HTTP_TIMEOUT`, `FIXES_APPLIED`.
 
 Capture: `VALIDATION_RESULTS`, `VALIDATION_STATUS`, `FAILURE_CONTEXT`.
 
@@ -277,9 +293,9 @@ Else: ATTEMPT++ → loop back to Step 5a
 
 ---
 
-## Step 6 — @w2-verifier
+## Step 6 — @w2-verifier (`model: haiku`)
 
-Pass: `$REPO_ROOT`, `$MANIFEST_PATH`, `$SOURCE_ROOT`, `$MVN_CMD`, `$GIT_BASH`, `$PYTHON_CMD`, `$JIRA_SITE_URL`, `$CONFIG_PATH`, `$DEP_GROUPS_JSON`, `FIX_CONTEXT`, `JIRA_TICKET_ID`, `FEATURE_BRANCH`, `VALIDATION_RESULTS`.
+Pass: `$REPO_ROOT`, `$MANIFEST_PATH`, `$SOURCE_ROOT`, `$MVN_CMD`, `$GRADLE_CMD`, `$BUILD_TOOL`, `$GIT_BASH`, `$PYTHON_CMD`, `$JIRA_SITE_URL`, `$CONFIG_PATH`, `$DEP_GROUPS_JSON`, `FIX_CONTEXT`, `JIRA_TICKET_ID`, `FEATURE_BRANCH`, `VALIDATION_RESULTS`.
 
 Capture: `VERIFICATION_RESULT` (`passed` / `issues_found`), `ISSUES`, `COVERAGE_SUMMARY`.
 
@@ -326,15 +342,20 @@ Wait for the user's response before proceeding. Do NOT continue to Step 9 withou
 - Stage changes only (do NOT commit — user handles all git commits):
   ```powershell
   Set-Location $REPO_ROOT
-  $modifiedPoms = (& $GIT_BASH -c "git diff --name-only") -split '\r?\n' |
-      Where-Object { $_ -match 'pom\.xml$' }
-  if (-not $modifiedPoms) {
-      Write-Host "WARNING: No pom.xml changes detected — nothing to stage"
+  $modifiedManifests = (& $GIT_BASH -c "git diff --name-only") -split '\r?\n' | Where-Object {
+      if ($BUILD_TOOL -eq 'gradle') {
+          $_ -match '\.gradle(\.kts)?$|gradle\.properties$|libs\.versions\.toml$'
+      } else {
+          $_ -match 'pom\.xml$'
+      }
+  }
+  if (-not $modifiedManifests) {
+      Write-Host "WARNING: No manifest changes detected — nothing to stage"
   } else {
-      Write-Host "Staging modified pom.xml files:"
-      $modifiedPoms | ForEach-Object { Write-Host "  $_" }
-      $pomList = ($modifiedPoms | ForEach-Object { """$_""" }) -join ' '
-      & $GIT_BASH -c "git add $pomList"
+      Write-Host "Staging modified manifest files ($BUILD_TOOL):"
+      $modifiedManifests | ForEach-Object { Write-Host "  $_" }
+      $fileList = ($modifiedManifests | ForEach-Object { """$_""" }) -join ' '
+      & $GIT_BASH -c "git add $fileList"
       Write-Host "Files staged. Skipping git commit — user handles committing."
   }
   ```
@@ -350,7 +371,7 @@ Else: pass comments as FAILURE_CONTEXT → re-run @w2-fixer → @w2-validator �
 
 ---
 
-## Step 9 — @w2-reporter
+## Step 9 — @w2-reporter (`model: haiku`)
 
 Pass:
 - `$CONFIG_PATH`, `REPORT_CONTEXT_FILE`, `FEATURE_BRANCH`, `JIRA_TICKET_ID`
@@ -372,6 +393,7 @@ Present the full report from **@w2-reporter**, including the PR URL.
 ---
 
 ## Rules
+- Spawn sub-agents with `agent_type: "general-purpose"` and `model` matching each agent's frontmatter annotation (see per-step labels) — never use custom agent types
 - Never ask for repo, service, Jira URL, or project key — from config only
 - Ticket ID is the only required input (or auto-looked up)
 - After Step 5b: if `VALIDATION_STATUS = passed` but `SMOKE_STATUS = skipped`, surface `"⚠️ Smoke check was skipped"` before Step 8
